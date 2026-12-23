@@ -35,6 +35,14 @@
 - Docker: pinned bases, unprivileged user, `NET_RAW` only, build failures are no longer hidden.
 
 ### Fixed
+- A missing or crashing tool was shown as successful and the report read as clean. Failures are
+  now flagged in the terminal, and every report lists the steps that gave no usable result.
+- `--resume` mixed the results of different targets, and skipped steps that had been interrupted.
+- "NOT VULNERABLE" was reported as a high finding; `vulners` results are rated by CVSS and
+  marked unconfirmed; NSE findings carry their port.
+- The text summary computed its own counts and risk score, which disagreed with the HTML report.
+- An unknown phase produced an empty "complete" run; `-q`, `-s` and `-a` could be combined.
+- Nuclei templates could follow redirects to other hosts.
 - Nuclei failed whenever a WAF was detected (`-jitter` does not exist).
 - Auto-detected URLs contained the progress messages.
 - The Docker image lacked `report/`, so it could not produce the HTML report.

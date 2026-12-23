@@ -23,7 +23,9 @@ name="$(basename "$0")"
 printf '%s %s\n' "$name" "$*" >> "$CALLS"
 case "$name" in
     sudo) [ "$1" = -n ] && shift; [ "$1" = true ] && exit 0; exec "$@" ;;
-    nmap) [ -n "${NMAP_SLEEP:-}" ] && exec -a nmap-e2e-sleep sleep "$NMAP_SLEEP"
+    nikto) echo "+ 1 host(s) tested" ;;
+    nmap) [ -n "${NMAP_FAIL:-}" ] && { echo "QUITTING!"; exit 1; }
+          [ -n "${NMAP_SLEEP:-}" ] && exec -a nmap-e2e-sleep sleep "$NMAP_SLEEP"
           printf 'Nmap scan report for %s\nPORT STATE SERVICE\n80/tcp open http\n445/tcp open microsoft-ds\n' "${@: -1}" ;;
     curl) case "$*" in *--config*) cat >> "$STDINS" ;; esac; echo '{}' ;;
     wafw00f) echo "The site https://x is behind Cloudflare (Cloudflare Inc.) WAF." ;;
@@ -72,6 +74,8 @@ run -y --scope "$T/scope.txt" -t 10.0.0.5 --max-parallel x;      refused "bad --
 run -y --scope "$T/scope.txt" -t 10.0.0.5 --decoys RND:5;        refused "random decoys"
 run -y --scope "$T/scope.txt" -t 10.0.0.5 -o /etc;               refused "output over an existing dir"
 run -y --scope;                                                  refused "option without value"
+run -y --scope "$T/scope.txt" -t 10.0.0.5 -p netwrk;             refused "unknown phase"
+run -q -a -y --scope "$T/scope.txt" -t 10.0.0.5;                 refused "conflicting modes"
 
 closed="$(date -d '+2 hours' +%H:%M)-$(date -d '+3 hours' +%H:%M)"
 { echo "window: $closed"; cat "$T/scope.txt"; } > "$T/closed.txt"
@@ -88,6 +92,7 @@ for mode in -y -q -s -a; do
     assert_eq "" "$(grep -- '--script' "$CALLS" | grep -E '\*|vuln and' | grep -v 'not (brute or dos or exploit or intrusive)')" \
         "mode $mode: every NSE pattern is filtered"
     assert_contains "$C" "-exclude-tags dos,bruteforce,brute-force,intrusive" "mode $mode: nuclei tags excluded"
+    assert_contains "$C" "-follow-host-redirects" "mode $mode: nuclei stays on the host"
     [ "$mode" = -q ] || assert_contains "$C" "-Tuning x60" "mode $mode: nikto DoS tests excluded"
 done
 
@@ -135,9 +140,22 @@ run verify "$T/full";                       assert_eq 0 "$RC" "verify accepts an
 run -y --resume "$T/full" --scope "$T/scope.txt" -t 10.0.0.5
 assert_eq 0 "$RC" "resume completes"
 run verify "$T/full";                       assert_eq 0 "$RC" "verify accepts a resumed run"
+run -y --resume "$T/full" --scope "$T/scope.txt" -t 10.0.0.6; refused "resume with another target"
+run -q -y --resume "$T/full" --scope "$T/scope.txt" -t 10.0.0.5; refused "resume with another mode"
+assert_not_contains "$(cat "$T/full/reports/summary_report.txt")" "INCOMPLETE" "no coverage warning when all went well"
 run diff "$T/out-y" "$T/full";              assert_contains "$OUT" "still open" "diff compares two runs"
 echo tampered >> "$T/full/network/nmap_ports.txt"
 run verify "$T/full";                       assert_eq 1 "$RC" "verify detects a modified file"
+
+# --- a broken tool is never reported as "nothing found" ------------------------
+export NMAP_FAIL=1; run -y --scope "$T/scope.txt" -t 10.0.0.5 -p network -o "$T/broken"; unset NMAP_FAIL
+assert_contains "$OUT" "FAILED (exit 1)" "terminal shows the failure"
+for f in summary_report.txt assessment.md assessment.html; do
+    assert_contains "$(tr '[:upper:]' '[:lower:]' < "$T/broken/reports/$f")" "incomplete coverage" "$f warns about gaps"
+done
+run -y --resume "$T/broken" --scope "$T/scope.txt" -t 10.0.0.5 -p network
+assert_contains "$(calls)" "nmap " "resume re-runs failed steps"
+assert_not_contains "$(cat "$T/broken/reports/summary_report.txt")" "INCOMPLETE" "the warning clears once they succeed"
 
 # --- Ctrl+C stops the tools and still seals the run, even if our reader died ---
 : > "$CALLS"

@@ -64,6 +64,8 @@ def main(argv):
         handle.write(render.render_markdown(assessment))
     with open(nav_path, "w", encoding="utf-8") as handle:
         handle.write(render.render_navigator(assessment))
+    with open(os.path.join(reports_dir, "summary_report.txt"), "w", encoding="utf-8") as handle:
+        handle.write(render.render_summary(assessment))
     with open(os.path.join(reports_dir, "findings.sarif"), "w", encoding="utf-8") as handle:
         handle.write(exports.render_sarif(assessment))
     with open(os.path.join(reports_dir, "defectdojo.json"), "w", encoding="utf-8") as handle:

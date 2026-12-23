@@ -114,14 +114,6 @@ validate_output_dir() {
     [ -d "$dir" ] && [ -z "$(ls -A "$dir")" ]
 }
 
-validate_target() {
-    local target="$1"
-    if validate_ip "$target" || validate_domain "$target"; then
-        return 0
-    fi
-    return 1
-}
-
 # =============================================================================
 # Structured Logging
 # =============================================================================
@@ -145,24 +137,6 @@ log_info() {
 
 log_warn() {
     [ -n "$LOG_FILE" ] && echo "[$(date -Iseconds)] [WARN] $1" >> "$LOG_FILE"
-}
-
-log_error() {
-    [ -n "$LOG_FILE" ] && echo "[$(date -Iseconds)] [ERROR] $1" >> "$LOG_FILE"
-    echo -e "${RED}[ERROR]${NC} $1" >&2
-}
-
-# =============================================================================
-# JSON Escaping
-# =============================================================================
-json_escape() {
-    local str="$1"
-    str="${str//\\/\\\\}"
-    str="${str//\"/\\\"}"
-    str="${str//$'\n'/\\n}"
-    str="${str//$'\t'/\\t}"
-    str="${str//$'\r'/}"
-    printf '%s' "$str"
 }
 
 # =============================================================================
@@ -366,7 +340,6 @@ handle_interrupt() {
 
     echo -e "${YELLOW}[INFO]${NC} Generating partial report..."
     generate_report 2>/dev/null
-    set +e   # generate_report turns errexit back on
     finish_run
 
     echo -e "\n${CYAN}[INFO]${NC} Results saved in: ${WHITE}$OUTDIR${NC}"
@@ -382,6 +355,12 @@ finish_run() {
     fi
 }
 
+# run_identity : what a run covers. Resuming with anything else would mix the
+# results of different targets or depths in one report.
+run_identity() {
+    printf '%s|%s|%s|%s|%s\n' "$TARGET" "$URL" "$DOMAIN" "$(active_mode)" "$ALLOW_INTRUSIVE"
+}
+
 prepare_output() {
     if [ -n "$RESUME_DIR" ]; then
         # Resume: reuse an existing run directory and skip completed steps.
@@ -390,6 +369,9 @@ prepare_output() {
         fi
         if [ ! -f "$RESUME_DIR/reports/scanner.log" ]; then
             echo -e "${RED}[ERROR]${NC} Not a scanner output directory: $RESUME_DIR"; exit 1
+        fi
+        if [ "$(cat "$RESUME_DIR/reports/.run" 2>/dev/null)" != "$(run_identity)" ]; then
+            echo -e "${RED}[ERROR]${NC} --resume needs the same target, URL, domain and mode as the original run"; exit 1
         fi
         OUTDIR="$RESUME_DIR"
         UI_RESUME=1
@@ -406,6 +388,7 @@ prepare_output() {
 
     echo -e "${GREEN}[READY]${NC} Output directory: ${WHITE}$OUTDIR${NC}"
     init_logging
+    run_identity > "$OUTDIR/reports/.run"
 
     # Keep the exact scope this run was authorized under.
     local scope_copy="$OUTDIR/reports/scope.txt"
@@ -457,313 +440,17 @@ show_scan_menu() {
     fi
 }
 
+# All reports come from the same normalized findings (report/), so their counts
+# and risk score always agree.
 generate_report() {
-    local report="$OUTDIR/reports/summary_report.txt"
-    
-    echo -e "\n${CYAN}[REPORT]${NC} Generating summary report..."
-    
-    mkdir -p "$OUTDIR/reports"
-    
-    # Disable errexit to prevent interruptions during report generation
-    set +e
-    
-    # Generate report with simple, robust formatting
-    cat > "$report" << REPORT_HEADER_END
-================================================================================
-                      SECURITY ASSESSMENT REPORT
-================================================================================
-REPORT_HEADER_END
-    
-    # Target information section
-    {
+    local report="$OUTDIR/reports/summary_report.txt" rc=0
+    generate_html_report || rc=1
+    if [ -s "$report" ]; then
         echo
-        echo "--- TARGET INFORMATION ---"
-        echo "Engagement: $ENGAGEMENT_ID"
-        echo "Target: $TARGET"
-        [ -n "$URL" ] && echo "URL: $URL"
-        [ -n "$DOMAIN" ] && echo "Domain: $DOMAIN"
-        echo "Assessment Date: $(date '+%Y-%m-%d %H:%M:%S')"
-        echo "Scanner Version: Security Scanner v$VERSION"
-        [ "$QUICK_MODE" = true ] && echo "Scan Mode: Quick (3x faster)"
-        [ "$STEALTH_MODE" = true ] && echo "Scan Mode: Stealth (IDS/IPS evasion)"
-        [ "$AGGRESSIVE_MODE" = true ] && echo "Scan Mode: Aggressive (full coverage)"
-        echo
-    } >> "$report" 2>/dev/null
-    
-    # Vulnerability counting - each file checked separately
-    critical=0
-    high=0
-    medium=0
-    low=0
-
-    # Critical vulnerabilities found
-    if [ -f "$OUTDIR/network/nmap_vulns.txt" ]; then
-        count=$(grep -ci "VULNERABLE" "$OUTDIR/network/nmap_vulns.txt" 2>/dev/null | tr -d '\n' || echo "0")
-        count=${count:-0}
-        critical=$((critical + count))
-    fi
-    if [ -f "$OUTDIR/network/nmap_critical_vulns.txt" ]; then
-        count=$(grep -ci "CRITICAL\|ms17-010\|EternalBlue" "$OUTDIR/network/nmap_critical_vulns.txt" 2>/dev/null | tr -d '\n' || echo "0")
-        count=${count:-0}
-        critical=$((critical + count))
-    fi
-    if [ -f "$OUTDIR/network/smb_enum.txt" ]; then
-        count=$(grep -ci "VULNERABLE" "$OUTDIR/network/smb_enum.txt" 2>/dev/null | tr -d '\n' || echo "0")
-        count=${count:-0}
-        critical=$((critical + count))
-    fi
-
-    # High risk issues
-    if [ -f "$OUTDIR/web/nuclei.txt" ]; then
-        # Only count actual nuclei findings, not progress/status lines
-        count=$(grep -v -E 'Templates:|RPS:|Matched:|Requests:|TOTAL.*ADDED' "$OUTDIR/web/nuclei.txt" 2>/dev/null | grep -ci "high\|critical" | tr -d '\n' || echo "0")
-        count=${count:-0}
-        high=$((high + count))
-    fi
-    if [ -f "$OUTDIR/web/nikto.txt" ]; then
-        count=$(grep -ci "high" "$OUTDIR/web/nikto.txt" 2>/dev/null | tr -d '\n' || echo "0")
-        count=${count:-0}
-        high=$((high + count))
-    fi
-
-    # Medium risks
-    if [ -f "$OUTDIR/network/nmap_vulns.txt" ]; then
-        count=$(grep -ci "medium\|warning" "$OUTDIR/network/nmap_vulns.txt" 2>/dev/null | tr -d '\n' || echo "0")
-        count=${count:-0}
-        medium=$((medium + count))
-    fi
-    if [ -f "$OUTDIR/web/nikto.txt" ]; then
-        count=$(grep -ci "medium\|warning" "$OUTDIR/web/nikto.txt" 2>/dev/null | tr -d '\n' || echo "0")
-        count=${count:-0}
-        medium=$((medium + count))
-    fi
-
-    # Low risk items (basic open ports)
-    if [ -f "$OUTDIR/network/nmap_ports.txt" ]; then
-        low=$(grep -c "open" "$OUTDIR/network/nmap_ports.txt" 2>/dev/null | tr -d '\n' || echo "0")
-        low=${low:-0}
-    fi
-
-    # Open port count
-    ports=0
-    if [ -f "$OUTDIR/network/nmap_ports.txt" ]; then
-        ports=$(grep -c "open" "$OUTDIR/network/nmap_ports.txt" 2>/dev/null | tr -d '\n' || echo "0")
-        ports=${ports:-0}
-    fi
-
-    # Subdomain count
-    subs=0
-    if [ -f "$OUTDIR/osint/all_subdomains.txt" ]; then
-        subs=$(wc -l < "$OUTDIR/osint/all_subdomains.txt" 2>/dev/null | tr -d '\n' || echo "0")
-        subs=${subs:-0}
-    fi
-
-    # Risk score calculation (0-100)
-    risk=$((critical * 10 + high * 5 + medium * 2 + low * 1))
-    [ $risk -gt 100 ] && risk=100
-
-    local risk_label="LOW"
-    if [ $risk -ge 70 ]; then
-        risk_label="CRITICAL"
-    elif [ $risk -ge 40 ]; then
-        risk_label="HIGH"
-    elif [ $risk -ge 20 ]; then
-        risk_label="MEDIUM"
-    fi
-
-    # Write executive summary, findings, recommendations, and footer as a single block
-    {
-        echo "--- EXECUTIVE SUMMARY ---"
-        echo ""
-        echo "Critical Vulnerabilities: $critical"
-        echo "High Risk Issues: $high"
-        echo "Medium Risk Issues: $medium"
-        echo "Low Risk Items: $low"
-        echo "Open Ports: $ports"
-        echo "Subdomains: $subs"
-        echo "Risk Score: $risk/100"
-        echo "Risk Level: $risk_label"
-        echo ""
-
-        echo "--- DETAILED FINDINGS ---"
-        echo ""
-        echo "=== Network Vulnerabilities ==="
-        if [ -f "$OUTDIR/network/nmap_vulns.txt" ]; then
-            vuln_count=$(grep -ci "VULNERABLE" "$OUTDIR/network/nmap_vulns.txt" 2>/dev/null || echo 0)
-            if [ "$vuln_count" -gt 0 ]; then
-                grep -i "VULNERABLE" "$OUTDIR/network/nmap_vulns.txt" 2>/dev/null | head -10 | sed 's/^/- /'
-            else
-                echo "- No network vulnerabilities detected"
-            fi
-        else
-            echo "- No network scan performed"
-        fi
-        echo ""
-
-        echo "=== Web Vulnerabilities ==="
-        if [ -f "$OUTDIR/web/nuclei.txt" ]; then
-            # Filter out nuclei progress lines, status bars, and table formatting
-            local nuclei_findings
-            nuclei_findings=$(grep -v -E '^\[?[0-9]+:[0-9]+:[0-9]+\]|Templates:|RPS:|Matched:|Requests:|TOTAL.*ADDED|^\s*$' "$OUTDIR/web/nuclei.txt" 2>/dev/null | grep -v -P '[\x{2500}-\x{257F}]')
-            if [ -n "$nuclei_findings" ]; then
-                echo "$nuclei_findings" | head -10 | sed 's/^/- /'
-            else
-                echo "- No web vulnerabilities detected"
-            fi
-        else
-            echo "- No web scan performed"
-        fi
-        echo ""
-
-        echo "=== Open Services ==="
-        if [ -f "$OUTDIR/network/nmap_services.txt" ]; then
-            service_count=$(grep -c "open" "$OUTDIR/network/nmap_services.txt" 2>/dev/null || echo 0)
-            if [ "$service_count" -gt 0 ]; then
-                grep "open" "$OUTDIR/network/nmap_services.txt" 2>/dev/null | head -15 | sed 's/^/- /'
-            else
-                echo "- No services detected"
-            fi
-        else
-            echo "- No service scan performed"
-        fi
-        echo ""
-
-        echo "--- RECOMMENDATIONS ---"
-        echo ""
-        echo "Immediate Actions:"
-        echo "  1. Patch all critical vulnerabilities"
-        echo "  2. Disable unnecessary services"
-        echo "  3. Implement strong authentication"
-        echo "  4. Deploy network segmentation"
-        echo "  5. Enable comprehensive logging"
-        echo ""
-        echo "Next Steps:"
-        echo "  1. Review the MITRE guidance + defensive indicators in guidance/"
-        echo "  2. Validate high/critical findings manually before acting"
-        echo "  3. Correlate CVEs with vendor advisories"
-        echo "  4. Load navigator.json in the ATT&CK Navigator for coverage"
-        echo "  5. Re-test after remediation to confirm closure"
-        echo ""
-
-        echo "--- OUTPUT FILES ---"
-        echo "Location: $OUTDIR"
-        echo "Reports: $OUTDIR/reports/"
-        echo "Guidance: $OUTDIR/guidance/"
-        echo ""
-        echo "Generated files:"
-        file_count=$(find "$OUTDIR" -name "*.txt" -type f 2>/dev/null | wc -l)
-        if [ "$file_count" -gt 0 ]; then
-            find "$OUTDIR" -name "*.txt" -type f 2>/dev/null | head -20 | xargs -I {} basename {} | sed 's/^/  - /'
-        else
-            echo "  - No files generated yet"
-        fi
-        echo ""
-
-        echo "================================================================================"
-        echo "         Security Scanner v$VERSION - Assessment Complete"
-        echo "================================================================================"
-        echo ""
-        echo "REPORT GENERATED: $(date '+%Y-%m-%d %H:%M:%S')"
-        echo "END OF REPORT"
-    } >> "$report" 2>/dev/null
-
-    # NOTE: keep set +e (errexit disabled) through report verification,
-    # JSON generation, and HTML generation. Re-enable at the end of generate_report().
-
-    # Report verification
-    if [ -f "$report" ] && [ -s "$report" ]; then
-        local lines
-        lines=$(wc -l < "$report" 2>/dev/null || echo 0)
-        local size
-        size=$(stat -c%s "$report" 2>/dev/null || echo 0)
-        echo -e "${GREEN}[SUCCESS]${NC} Report: ${WHITE}$report${NC} ${DIM}($lines lines, $size bytes)${NC}"
-
-        # Display report summary in terminal (first 50 lines)
-        echo -e "\n${CYAN}[PREVIEW]${NC} Report summary (first 50 lines):"
-        echo -e "${DIM}─────────────────────────────────────────────────────────────────${NC}"
-        head -50 "$report" 2>/dev/null
-        echo -e "${DIM}─────────────────────────────────────────────────────────────────${NC}"
+        head -50 "$report"
         echo -e "${YELLOW}[INFO]${NC} Full report: ${WHITE}$report${NC}"
-        echo -e "${YELLOW}[INFO]${NC} Use 'less $report' or 'cat $report' to view complete report"
-
-        generate_json_report
-
-        # Generate HTML report with explicit output
-        echo -e "\n${CYAN}[STARTING]${NC} HTML report generation..."
-        if generate_html_report; then
-            echo -e "${GREEN}[COMPLETED]${NC} HTML report generation successful"
-        else
-            echo -e "${RED}[FAILED]${NC} HTML report generation failed"
-        fi
-
-        set -e
-        return 0
-    else
-        echo -e "${RED}[ERROR]${NC} Report generation failed"
-        {
-            echo "BACKUP REPORT - $(date '+%Y-%m-%d %H:%M:%S')"
-            echo "Target: $TARGET"
-            echo "URL: $URL"
-            echo "Domain: $DOMAIN"
-            echo
-            echo "Generated files:"
-            find "$OUTDIR" -name "*.txt" -type f 2>/dev/null
-        } > "$OUTDIR/reports/backup_report.txt"
-        set -e
-        return 1
     fi
-}
-
-generate_json_report() {
-    local json="$OUTDIR/reports/assessment.json"
-    local mode="standard"
-    [ "$QUICK_MODE" = true ] && mode="quick"
-    [ "$STEALTH_MODE" = true ] && mode="stealth"
-    [ "$AGGRESSIVE_MODE" = true ] && mode="aggressive"
-
-    local sub_count=0 email_count=0 port_count=0 vuln_count=0 dir_count=0 web_vuln_count=0 file_count=0
-
-    [ -f "$OUTDIR/osint/all_subdomains.txt" ] && sub_count=$(wc -l < "$OUTDIR/osint/all_subdomains.txt" 2>/dev/null | tr -d ' ' || echo "0")
-    [ -f "$OUTDIR/osint/emails.txt" ] && email_count=$(grep -c "@" "$OUTDIR/osint/emails.txt" 2>/dev/null || echo "0")
-    [ -f "$OUTDIR/network/nmap_ports.txt" ] && port_count=$(grep -c "open" "$OUTDIR/network/nmap_ports.txt" 2>/dev/null || echo "0")
-    [ -f "$OUTDIR/network/nmap_vulns.txt" ] && vuln_count=$(grep -c "VULNERABLE" "$OUTDIR/network/nmap_vulns.txt" 2>/dev/null || echo "0")
-    [ -f "$OUTDIR/web/gobuster_common.txt" ] && dir_count=$(wc -l < "$OUTDIR/web/gobuster_common.txt" 2>/dev/null | tr -d ' ' || echo "0")
-    [ -f "$OUTDIR/web/nuclei.txt" ] && web_vuln_count=$(grep -cv -E 'Templates:|RPS:|Matched:|Requests:|TOTAL.*ADDED|^\s*$' "$OUTDIR/web/nuclei.txt" 2>/dev/null | tr -d ' ' || echo "0")
-    file_count=$(find "$OUTDIR" -type f 2>/dev/null | wc -l | tr -d ' ')
-
-    {
-        echo "{"
-        echo "  \"target\": \"$(json_escape "$TARGET")\","
-        echo "  \"url\": \"$(json_escape "$URL")\","
-        echo "  \"domain\": \"$(json_escape "$DOMAIN")\","
-        echo "  \"date\": \"$(date -Iseconds)\","
-        echo "  \"version\": \"$VERSION\","
-        echo "  \"mode\": \"$mode\","
-        echo "  \"results\": {"
-        echo "    \"osint\": {"
-        echo "      \"subdomains\": $sub_count,"
-        echo "      \"emails\": $email_count"
-        echo "    },"
-        echo "    \"network\": {"
-        echo "      \"ports\": $port_count,"
-        echo "      \"vulns\": $vuln_count"
-        echo "    },"
-        echo "    \"web\": {"
-        echo "      \"dirs\": $dir_count,"
-        echo "      \"vulns\": $web_vuln_count"
-        echo "    }"
-        echo "  },"
-        echo "  \"files\": $file_count"
-        echo "}"
-    } > "$json" 2>/dev/null
-
-    if [ -f "$json" ] && [ -s "$json" ]; then
-        echo -e "${GREEN}[SUCCESS]${NC} JSON: ${WHITE}$json${NC}"
-        log_info "JSON report generated: $json"
-        if command -v jq &>/dev/null && jq empty "$json" 2>/dev/null; then
-            echo -e "${GREEN}[VALID]${NC} JSON validated"
-        fi
-    fi
+    return "$rc"
 }
 
 generate_html_report() {
@@ -929,6 +616,13 @@ main() {
         echo "--sign needs gpg"; exit 1
     fi
 
+    if [ "$(printf '%s\n' "$QUICK_MODE" "$STEALTH_MODE" "$AGGRESSIVE_MODE" | grep -c true)" -gt 1 ]; then
+        echo "Choose one of -q, -s and -a"; exit 1
+    fi
+    if [ -n "$PHASES" ] && ! [[ ",${PHASES// /}," =~ ^(,(osint|network|net|web|guidance|exploit))+,$ ]]; then
+        echo "Invalid --phases '$PHASES' (csv of osint,network,web,guidance)"; exit 1
+    fi
+
     trap 'handle_interrupt' SIGINT SIGTERM
 
     display_banner
@@ -1037,7 +731,7 @@ main() {
     
     [ "$SCAN_INTERRUPTED" = true ] && exit 130
     
-    generate_report
+    generate_report || echo -e "${RED}[ERROR]${NC} Report generation failed; raw results are in $OUTDIR"
     if [ -n "$DIFF_DIR" ]; then
         compare_runs "$DIFF_DIR" "$OUTDIR" "$OUTDIR/reports/diff.md" || true
     fi

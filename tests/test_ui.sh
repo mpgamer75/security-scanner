@@ -74,11 +74,22 @@ if command -v timeout >/dev/null 2>&1; then
 
     # --resume skips a step whose output already exists.
     printf 'cached\n' > "$tmp/cached.txt"
+    mkdir -p "$tmp/reports"; echo "Cached Step" >> "$tmp/reports/.completed"
     UI_RESUME=1
     out="$(execute_scan "Cached Step" "echo SHOULD_NOT_RUN > $tmp/cached.txt" 10 "$tmp/cached.txt" 2>&1)"
     UI_RESUME=0
     assert_contains "$out" "cached" "resume marks the step cached"
     assert_eq "cached" "$(cat "$tmp/cached.txt")" "resume does not re-run the command"
+
+    # ... but not one that never completed.
+    UI_RESUME=1
+    execute_scan "Partial Step" "echo redone" 10 "$tmp/cached.txt" >/dev/null 2>&1
+    UI_RESUME=0
+    assert_eq "redone" "$(cat "$tmp/cached.txt")" "resume re-runs an incomplete step"
+
+    # A failing tool must not look like a clean result.
+    out="$(execute_scan "Broken Step" "echo 'nmap: command not found'; exit 127" 10 "$tmp/b.txt" 2>&1)"
+    assert_contains "$out" "FAILED (exit 127)" "a failing command is reported as failed"
 
     rm -rf "$tmp" 2>/dev/null || true
 else

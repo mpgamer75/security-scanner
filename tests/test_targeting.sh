@@ -29,8 +29,5 @@ assert_eq 10.0.0.5    "$(target_host 10.0.0.5)"                     "th-ip"
 assert_eq example.com "$(target_host example.com)"                  "th-host"
 
 # recommended phase plan per target type (web-first for url, discovery for cidr)
-assert_contains "$(target_plan url)"      web     "plan-url-web"
-assert_contains "$(target_plan cidr)"     network "plan-cidr-net"
-assert_contains "$(target_plan hostname)" osint   "plan-host-osint"
 
 finish

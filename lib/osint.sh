@@ -40,7 +40,7 @@ run_osint_scans() {
 
     if [ -n "$SCAN_DOMAIN" ]; then
         execute_scan "WHOIS Lookup" \
-            'whois "$SCAN_DOMAIN" 2>/dev/null || echo "WHOIS query failed"' \
+            'whois "$SCAN_DOMAIN" 2>/dev/null || { echo "WHOIS query failed"; exit 1; }' \
             "$TIMEOUT_SHORT" "$OUTDIR/osint/whois.txt"
 
         execute_scan "DNS Enumeration" \
@@ -63,7 +63,7 @@ run_osint_scans() {
         execute_scan "Certificate Transparency" \
             'curl -m 30 -sf "https://crt.sh/?q=%25.$SCAN_DOMAIN&output=json" 2>/dev/null \
                 | grep -oP "\"name_value\":\"\\K[^\"]+" | sed "s/\\*\\.//g; s/\\\\n/\\n/g" | sort -u | head -300 | grep . \
-                || echo "Certificate transparency lookup failed"' \
+                || { echo "Certificate transparency lookup failed"; exit 1; }' \
             "$TIMEOUT_MEDIUM" "$OUTDIR/osint/crt_sh.txt"
 
         execute_scan "Google Dork Generation" \
@@ -146,7 +146,7 @@ DORKS_END' \
         execute_scan "Wayback Machine URLs" \
             'echo "=== Wayback Machine Historical URLs ==="
              curl -m 45 -sf "https://web.archive.org/cdx/search/cdx?url=*.$SCAN_DOMAIN/*&output=text&fl=original&collapse=urlkey&limit=200" 2>/dev/null \
-                || echo "Wayback Machine lookup failed"' \
+                || { echo "Wayback Machine lookup failed"; exit 1; }' \
             60 "$OUTDIR/osint/wayback_urls.txt"
     fi
 
@@ -194,7 +194,7 @@ _osint_geolocation() {
     execute_scan "IP Geolocation" \
         'ip="$SCAN_TARGET"
          case "$ip" in *[!0-9.]*) case "$ip" in *:*) ;; *) ip=$(dig +short "$ip" A | grep -m1 -E "^[0-9.]+$") ;; esac ;; esac
-         [ -n "$ip" ] && curl -m 10 -sf "https://ipinfo.io/$ip/json" 2>/dev/null || echo "Geolocation lookup failed"' \
+         [ -n "$ip" ] && curl -m 10 -sf "https://ipinfo.io/$ip/json" 2>/dev/null || { echo "Geolocation lookup failed"; exit 1; }' \
         "$TIMEOUT_VERY_SHORT" "$OUTDIR/osint/geolocation.txt"
 }
 
@@ -208,7 +208,7 @@ run_osint_enrichers() {
     # Shodan InternetDB — keyless, passive (CVEs/ports/tags for an IP).
     if [ "$is_ip" = 1 ]; then
         execute_scan "Shodan InternetDB (passive)" \
-            'curl -m 15 -s "https://internetdb.shodan.io/$SCAN_TARGET" 2>/dev/null || echo "InternetDB lookup failed"' \
+            'curl -m 15 -s "https://internetdb.shodan.io/$SCAN_TARGET" 2>/dev/null || { echo "InternetDB lookup failed"; exit 1; }' \
             "$TIMEOUT_SHORT" "$OUTDIR/osint/shodan_internetdb.txt"
     fi
 
@@ -216,7 +216,7 @@ run_osint_enrichers() {
     if [ "$is_ip" = 1 ] && [ -n "$key" ]; then
         SCAN_KEY="$key" execute_scan "Shodan Host (API)" \
             'printf "url = \"https://api.shodan.io/shodan/host/%s?key=%s\"\n" "$SCAN_TARGET" "$SCAN_KEY" \
-                | curl -m 20 -s --config - 2>/dev/null || echo "Shodan API lookup failed"' \
+                | curl -m 20 -sf --config - 2>/dev/null || { echo "Shodan API lookup failed"; exit 1; }' \
             "$TIMEOUT_SHORT" "$OUTDIR/osint/shodan_host.txt"
     elif [ "$is_ip" = 1 ]; then
         echo -e "${YELLOW}[SKIP]${NC} Shodan API (no key) — run: security config set SHODAN_API_KEY"
@@ -226,7 +226,7 @@ run_osint_enrichers() {
     if [ "$is_ip" = 1 ] && [ -n "$cid" ] && [ -n "$csec" ]; then
         SCAN_KEY="$cid:$csec" execute_scan "Censys Host (API)" \
             'printf "user = \"%s\"\n" "$SCAN_KEY" \
-                | curl -m 20 -s --config - "https://search.censys.io/api/v2/hosts/$SCAN_TARGET" 2>/dev/null || echo "Censys lookup failed"' \
+                | curl -m 20 -sf --config - "https://search.censys.io/api/v2/hosts/$SCAN_TARGET" 2>/dev/null || { echo "Censys lookup failed"; exit 1; }' \
             "$TIMEOUT_SHORT" "$OUTDIR/osint/censys_host.txt"
     fi
 
@@ -234,9 +234,10 @@ run_osint_enrichers() {
     key="$(get_key HUNTER_API_KEY)"
     if [ -n "$domain" ] && [ -n "$key" ]; then
         SCAN_KEY="$key" execute_scan "hunter.io Emails (API)" \
-            'printf "url = \"https://api.hunter.io/v2/domain-search?domain=%s&api_key=%s\"\n" "$SCAN_DOMAIN" "$SCAN_KEY" \
-                | curl -m 20 -s --config - 2>/dev/null \
-                | grep -oE "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}" | sort -u | tee -a "$OUTDIR/osint/emails.txt"' \
+            'body=$(printf "url = \"https://api.hunter.io/v2/domain-search?domain=%s&api_key=%s\"\n" "$SCAN_DOMAIN" "$SCAN_KEY" \
+                | curl -m 20 -sf --config - 2>/dev/null) || { echo "hunter.io lookup failed"; exit 1; }
+             printf "%s\n" "$body" | grep -oE "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}" | sort -u | tee -a "$OUTDIR/osint/emails.txt"
+             exit 0' \
             "$TIMEOUT_SHORT" "$OUTDIR/osint/hunter_emails.txt"
     elif [ -n "$domain" ]; then
         echo -e "${YELLOW}[SKIP]${NC} hunter.io emails (no key) — run: security config set HUNTER_API_KEY"
@@ -246,9 +247,10 @@ run_osint_enrichers() {
     key="$(get_key VIRUSTOTAL_API_KEY)"
     if [ -n "$domain" ] && [ -n "$key" ]; then
         SCAN_KEY="$key" execute_scan "VirusTotal Subdomains (API)" \
-            'printf "header = \"x-apikey: %s\"\n" "$SCAN_KEY" \
-                | curl -m 20 -s --config - "https://www.virustotal.com/api/v3/domains/$SCAN_DOMAIN/subdomains?limit=40" 2>/dev/null \
-                | grep -oE "\"id\"[[:space:]]*:[[:space:]]*\"[^\"]+\"" | cut -d"\"" -f4 | sort -u | tee -a "$OUTDIR/osint/all_subdomains.txt"' \
+            'body=$(printf "header = \"x-apikey: %s\"\n" "$SCAN_KEY" \
+                | curl -m 20 -sf --config - "https://www.virustotal.com/api/v3/domains/$SCAN_DOMAIN/subdomains?limit=40" 2>/dev/null) || { echo "VirusTotal lookup failed"; exit 1; }
+             printf "%s\n" "$body" | grep -oE "\"id\"[[:space:]]*:[[:space:]]*\"[^\"]+\"" | cut -d"\"" -f4 | sort -u | tee -a "$OUTDIR/osint/all_subdomains.txt"
+             exit 0' \
             "$TIMEOUT_SHORT" "$OUTDIR/osint/virustotal_subdomains.txt"
     fi
 
@@ -256,10 +258,11 @@ run_osint_enrichers() {
     key="$(get_key SECURITYTRAILS_API_KEY)"
     if [ -n "$domain" ] && [ -n "$key" ]; then
         SCAN_KEY="$key" execute_scan "SecurityTrails Subdomains (API)" \
-            'printf "header = \"APIKEY: %s\"\n" "$SCAN_KEY" \
-                | curl -m 20 -s --config - "https://api.securitytrails.com/v1/domain/$SCAN_DOMAIN/subdomains?children_only=false" 2>/dev/null \
-                | tr -d "\n" | grep -oE "\"subdomains\"[^]]*" | cut -d"[" -f2 | grep -oE "[a-zA-Z0-9_.-]+" \
-                | sed "s/\$/.$SCAN_DOMAIN/" | sort -u | tee -a "$OUTDIR/osint/all_subdomains.txt"' \
+            'body=$(printf "header = \"APIKEY: %s\"\n" "$SCAN_KEY" \
+                | curl -m 20 -sf --config - "https://api.securitytrails.com/v1/domain/$SCAN_DOMAIN/subdomains?children_only=false" 2>/dev/null) || { echo "SecurityTrails lookup failed"; exit 1; }
+             printf "%s\n" "$body" | tr -d "\n" | grep -oE "\"subdomains\"[^]]*" | cut -d"[" -f2 | grep -oE "[a-zA-Z0-9_.-]+" \
+                | sed "s/\$/.$SCAN_DOMAIN/" | sort -u | tee -a "$OUTDIR/osint/all_subdomains.txt"
+             exit 0' \
             "$TIMEOUT_SHORT" "$OUTDIR/osint/securitytrails_subdomains.txt"
     fi
 }

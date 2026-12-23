@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import List
 
 from . import mitre, severity
@@ -15,11 +16,14 @@ from .models import Assessment, Assets, Finding, Host, Service
 from .parsers import nikto, nmap, nuclei, osint
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
 def _read(*parts: str) -> str:
     path = os.path.join(*parts)
     try:
         with open(path, "r", encoding="utf-8", errors="ignore") as handle:
-            return handle.read()
+            return _ANSI_RE.sub("", handle.read())
     except (FileNotFoundError, NotADirectoryError, IsADirectoryError, OSError):
         return ""
 
@@ -30,6 +34,26 @@ def _engagement(outdir: str) -> dict:
     except ValueError:
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _gaps(outdir: str) -> List[dict]:
+    """Steps whose last attempt failed, so "no finding" proves nothing there."""
+    last = {}
+    for line in _read(outdir, "reports", "audit.jsonl").splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        name = entry.get("name")
+        if entry.get("event") == "step_start":
+            last[name] = "did not finish"
+        elif entry.get("event") == "step_skipped":
+            last[name] = "skipped: %s" % entry.get("reason")
+        elif entry.get("event") == "step_end":
+            code = entry.get("rc")
+            last[name] = {"0": None, "124": "timed out", "127": "tool not installed",
+                          "130": "interrupted"}.get(code, "failed (exit %s)" % code)
+    return [{"name": name, "status": status} for name, status in last.items() if status]
 
 
 def _group_hosts(services: List[Service], fallback_host: str) -> List[Host]:
@@ -77,6 +101,7 @@ def build_assessment(
         domain=domain or None,
         scan_mode=scan_mode,
     )
+    assessment.gaps = _gaps(outdir)
     engagement = _engagement(outdir)
     assessment.engagement = engagement.get("engagement") or None
     assessment.authorized_by = engagement.get("authorized_by") or None

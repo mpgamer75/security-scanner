@@ -148,6 +148,7 @@ _ui_result_row() {
         ok)      glyph="${UI_OK:-+}";      color="${GREEN:-}";  detail="${lines} lines" ;;
         fail)    glyph="${UI_BAD:-x}";     color="${RED:-}";    detail="no data" ;;
         timeout) glyph="${UI_TIMEOUT:-~}"; color="${YELLOW:-}"; detail="timeout" ;;
+        error)   glyph="${UI_BAD:-x}";     color="${RED:-}";    detail="FAILED (exit $lines)" ;;
         stop)    glyph="${UI_STOP:-!}";    color="${ORANGE:-}"; detail="stopped" ;;
         skip)    glyph="${UI_OK:-+}";      color="${GRAY:-}";   detail="cached (${lines} lines)" ;;
         *)       glyph='?';                color="${GRAY:-}";   detail="$lines" ;;
@@ -185,8 +186,10 @@ execute_scan() {
         [ "$left" -lt "$timeout_s" ] && timeout_s="$left"
     fi
 
-    # --resume: skip a step whose output already exists and is non-empty.
-    if [ "${UI_RESUME:-0}" = 1 ] && [ -s "$output" ]; then
+    # --resume: skip a step only if it completed; failed, timed-out and
+    # interrupted ones run again.
+    if [ "${UI_RESUME:-0}" = 1 ] && [ -s "$output" ] \
+        && grep -qxF -- "$name" "$OUTDIR/reports/.completed" 2>/dev/null; then
         [ -n "$tag" ] && printf '%b%s%b ' "${GRAY:-}" "$tag" "${NC:-}"
         _ui_result_row skip "$name" "$(_ui_line_count "$output")"
         CURRENT_SCAN=""
@@ -272,6 +275,14 @@ _ui_finish_row() {
     if [ "$rc" -eq 124 ]; then
         _ui_result_row timeout "$name" "$lines"
         command -v log_warn >/dev/null 2>&1 && log_warn "Timeout: $name"
+        [ "$critical" = true ] && [ ! -s "$output" ] && return 1
+        return 0
+    fi
+    # A tool that is missing or crashes still writes an error message: judge by
+    # its exit code, or the report would read as "nothing found".
+    if [ "$rc" -ne 0 ]; then
+        _ui_result_row error "$name" "$rc"
+        command -v log_warn >/dev/null 2>&1 && log_warn "Failed (exit $rc): $name"
         [ "$critical" = true ] && [ ! -s "$output" ] && return 1
         return 0
     fi

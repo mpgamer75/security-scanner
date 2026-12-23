@@ -9,7 +9,7 @@
 # =============================================================================
 
 SCANNER_REF="${SCANNER_REF:-v2.5.0}"
-SUMS_SHA256="c75e1b82e19e14fc71a981f0f22663f08953c61da9e470eb8095eba948a4af4c"
+SUMS_SHA256="fb13175e7fded9beb0fd570afa37d4aedf656119f1e93692c451ecffc939ac53"
 REPO_RAW="https://raw.githubusercontent.com/mpgamer75/security-scanner"
 
 # Pinned third-party versions. Go checks modules against its checksum database.

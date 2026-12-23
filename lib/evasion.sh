@@ -92,12 +92,3 @@ gobuster_evasion_flags() {
         *) echo "" ;;
     esac
 }
-
-# nuclei_evasion_flags <profile>
-nuclei_evasion_flags() {
-    case "$1" in
-        high) echo "-rate-limit 10 -concurrency 10" ;;
-        med) echo "-rate-limit 40 -concurrency 15" ;;
-        *) echo "" ;;
-    esac
-}

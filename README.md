@@ -228,6 +228,9 @@ Every run writes to `redteam_TIMESTAMP/reports/`:
 | `summary_report.txt` | Plain-text summary |
 | `scanner.log` | Timestamped run log |
 
+If a tool is missing, fails or times out, the reports say so under **Incomplete coverage**: the
+absence of findings there proves nothing. `--resume` runs those steps again.
+
 The HTML report is organized by **severity** (a left "severity spine" that doubles as a
 filter), with a calibrated risk score, an ATT&CK coverage matrix, an attack-surface table,
 OSINT assets, defensive **guidance**, and findings-conditioned
@@ -256,7 +259,6 @@ lib/
   parallel.sh       # bounded concurrent job pool + run_scan_group
   scope.sh scope.py audit.py              # authorization gate, limits, audit trail
   osint.sh network.sh web.sh guidance.sh  # the phase functions
-  mitre.sh          # ATT&CK technique lookup
 report/             # pure-stdlib Python package (offline; no pip install)
   models.py severity.py parsers/*.py mitre.py collect.py render.py exports.py diff.py
   templates/{styles.css,app.js}           # inlined into the HTML (no CDN)

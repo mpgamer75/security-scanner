@@ -37,7 +37,8 @@ run_web_scans() {
     export SCAN_CAP
 
     execute_scan "Web Port Check" \
-        'nmap $SCAN_CAP -Pn -p 80,443,8080,8443 --open "$SCAN_WEBHOST" 2>/dev/null | grep open \
+        'command -v nmap >/dev/null || { echo "nmap is not installed"; exit 127; }
+         nmap $SCAN_CAP -Pn -p 80,443,8080,8443 --open "$SCAN_WEBHOST" 2>/dev/null | grep open \
             || echo "No standard web ports detected (continuing anyway)"' \
         "$TIMEOUT_SHORT" "$OUTDIR/web/port_check.txt"
 
@@ -69,15 +70,15 @@ run_web_scans() {
         fi
 
         execute_scan "Directory Enumeration (Common)" \
-            'gobuster dir -u "$SCAN_URL" -w "$SCAN_WORDLISTS/common.txt" '"-t $threads $gob_flags -x $extensions"' \
-             -q --timeout 10s --no-error 2>/dev/null | head -300 || echo "Gobuster failed"' \
+            'set -o pipefail; gobuster dir -u "$SCAN_URL" -w "$SCAN_WORDLISTS/common.txt" '"-t $threads $gob_flags -x $extensions"' \
+             -q --timeout 10s --no-error 2>/dev/null | sed -n 1,300p || { echo "Gobuster failed"; exit 1; }' \
             "$TIMEOUT_LONG" "$OUTDIR/web/gobuster_common.txt"
 
         if [ "$AGGRESSIVE_MODE" = true ] && [ -f "$SCAN_WORDLISTS/big.txt" ]; then
             [ "$threads" -gt 50 ] && threads=50
             execute_scan "Directory Enumeration (Extended)" \
-                'gobuster dir -u "$SCAN_URL" -w "$SCAN_WORDLISTS/big.txt" '"-t $threads $gob_flags"' -x php,html,txt \
-                 -q --timeout 10s --no-error 2>/dev/null | head -500 || echo "Gobuster extended failed"' \
+                'set -o pipefail; gobuster dir -u "$SCAN_URL" -w "$SCAN_WORDLISTS/big.txt" '"-t $threads $gob_flags"' -x php,html,txt \
+                 -q --timeout 10s --no-error 2>/dev/null | sed -n 1,500p || { echo "Gobuster extended failed"; exit 1; }' \
                 "$TIMEOUT_VERY_LONG" "$OUTDIR/web/gobuster_extended.txt"
         fi
     fi
@@ -103,9 +104,10 @@ run_web_scans() {
         # Refresh them explicitly with --update-templates.
         execute_scan "Vulnerability Scanning (Nuclei)" \
             'nuclei -u "$SCAN_URL" '"-severity $severity -exclude-tags $excluded -timeout $template_timeout -rate-limit $(rate_cap "$rate") -concurrency $concurrency"' \
-                -retries 2 -silent -no-interactsh -no-color -disable-update-check 2>"$OUTDIR/web/nuclei.log"
+                -retries 2 -silent -follow-host-redirects -no-interactsh -no-color -disable-update-check 2>"$OUTDIR/web/nuclei.log"
              rc=$?
-             [ "$rc" -eq 0 ] && echo "Nuclei scan completed" || echo "Nuclei exited with code $rc (see nuclei.log; if templates are missing, use --update-templates)"' \
+             [ "$rc" -eq 0 ] && echo "Nuclei scan completed" || echo "Nuclei exited with code $rc (see nuclei.log; if templates are missing, use --update-templates)"
+             exit "$rc"' \
             "$nuclei_timeout" "$OUTDIR/web/nuclei.txt"
     else
         echo -e "${YELLOW}[SKIP]${NC} Nuclei not installed"
@@ -121,7 +123,10 @@ run_web_scans() {
         [ -n "${SCOPE_MAX_RATE:-}" ] && nikto_flags="$nikto_flags -Pause $(awk "BEGIN{printf \"%.3f\", 1/$SCOPE_MAX_RATE}")"
 
         execute_scan "Nikto Web Vulnerability Scan" \
-            'nikto -h "$SCAN_URL" -C all '"$nikto_flags -maxtime ${nikto_timeout}s"' -timeout 20 -nointeractive 2>&1' \
+            'set -o pipefail
+             nikto -h "$SCAN_URL" -C all '"$nikto_flags -maxtime ${nikto_timeout}s"' -timeout 20 -nointeractive 2>&1 | tee "$OUTDIR/web/nikto.log"
+             # Its exit code is not reliable: a finished run says so.
+             grep -q "host(s) tested" "$OUTDIR/web/nikto.log"' \
             $((nikto_timeout + 60)) "$OUTDIR/web/nikto.txt"
     elif [ "$QUICK_MODE" = true ]; then
         echo -e "${YELLOW}[SKIP]${NC} Nikto skipped in quick mode"
@@ -138,13 +143,13 @@ _web_whatweb() {
     local flags="--max-threads 20"
     [ -n "${SCOPE_MAX_RATE:-}" ] && flags="--max-threads 1 --wait 1"
     execute_scan "Technology Detection (WhatWeb)" \
-        'whatweb -a 3 -v --follow-redirect=same-site '"$flags"' "$SCAN_URL" 2>/dev/null || echo "WhatWeb failed"' \
+        'whatweb -a 3 -v --follow-redirect=same-site '"$flags"' "$SCAN_URL" 2>/dev/null || { echo "WhatWeb failed"; exit 1; }' \
         "$TIMEOUT_MEDIUM" "$OUTDIR/web/whatweb.txt"
 }
 
 _web_wafw00f() {
     execute_scan "WAF Detection (wafw00f)" \
-        'wafw00f --noredirect "$SCAN_URL" 2>/dev/null || echo "wafw00f failed"' \
+        'wafw00f --no-colors --noredirect "$SCAN_URL" 2>/dev/null || { echo "wafw00f failed"; exit 1; }' \
         "$TIMEOUT_SHORT" "$OUTDIR/web/wafw00f.txt"
 }
 

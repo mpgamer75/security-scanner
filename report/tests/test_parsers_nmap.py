@@ -107,6 +107,19 @@ class TestNmapVulns(unittest.TestCase):
         findings = nmap.parse_vulns(VULNS)
         self.assertTrue(all(f.host == "10.0.0.5" for f in findings))
 
+    def test_not_vulnerable_is_not_a_finding(self):
+        text = ("443/tcp open https\n| ssl-poodle:\n|   NOT VULNERABLE:\n"
+                "|     State: NOT VULNERABLE\n|_    IDs: CVE:CVE-2014-3566\n")
+        self.assertEqual(nmap.parse_vulns(text), [])
+
+    def test_vulners_is_rated_by_cvss_and_port_is_kept(self):
+        text = ("22/tcp open ssh\n| vulners:\n|   cpe:/a:openbsd:openssh:7.4:\n"
+                "|     \tCVE-2017-15906\t5.3\thttps://vulners.com/cve/CVE-2017-15906\n"
+                "|_    \tCVE-2021-36368\t2.6\thttps://vulners.com/cve/CVE-2021-36368\n")
+        finding, = nmap.parse_vulns(text)
+        self.assertEqual((finding.severity, finding.cvss, finding.port), (Severity.MEDIUM, 5.3, 22))
+        self.assertIn("unconfirmed", finding.title)
+
     def test_clean_scan_has_no_findings(self):
         self.assertEqual(nmap.parse_vulns(CLEAN), [])
 

@@ -168,6 +168,8 @@ class Assessment:
     version: str = "2.5.0"
     engagement: Optional[str] = None
     authorized_by: Optional[str] = None
+    # Steps that did not complete: {"name": ..., "status": ...}
+    gaps: List[Dict[str, str]] = field(default_factory=list)
     hosts: List[Host] = field(default_factory=list)
     findings: List[Finding] = field(default_factory=list)
     assets: Assets = field(default_factory=Assets)
@@ -181,6 +183,7 @@ class Assessment:
             "version": self.version,
             "engagement": self.engagement,
             "authorized_by": self.authorized_by,
+            "gaps": list(self.gaps),
             "hosts": [h.to_dict() for h in self.hosts],
             "findings": [f.to_dict() for f in self.findings],
             "assets": self.assets.to_dict(),

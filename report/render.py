@@ -40,11 +40,11 @@ _TACTIC_NAMES = {
     "TA0001": "Initial Access",
 }
 
-# Minimal per-issue exploitation guidance seed (expanded in Phase 3).
+# Remediation notes for a few well-known issues.
 _GUIDANCE = {
     "CVE-2017-0143": ("EternalBlue / MS17-010 — SMBv1 RCE.",
-                      "Patch MS17-010 and disable SMBv1. Public exploits exist "
-                      "(Exploit-DB, msf exploit/windows/smb/ms17_010_eternalblue)."),
+                      "Patch MS17-010 and disable SMBv1. Public exploits exist: "
+                      "treat as urgent."),
     "CVE-2021-44228": ("Log4Shell — Log4j JNDI RCE.",
                        "Upgrade Log4j >= 2.17. Confirm with an out-of-band callback "
                        "before asserting exploitability."),
@@ -473,6 +473,10 @@ def render_markdown(assessment: Assessment) -> str:
         lines.append("- **URL:** %s" % assessment.url)
     if assessment.domain:
         lines.append("- **Domain:** %s" % assessment.domain)
+    if assessment.gaps:
+        lines += ["", "> **Incomplete coverage.** These steps gave no usable result, so the absence "
+                  "of findings there proves nothing: "
+                  + "; ".join("%s (%s)" % (g["name"], g["status"]) for g in assessment.gaps), ""]
     lines += [
         "- **Mode:** %s" % assessment.scan_mode,
         "- **Date:** %s" % datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -507,6 +511,47 @@ def render_markdown(assessment: Assessment) -> str:
                          % (host.ip or assessment.target, svc.port, svc.proto,
                             svc.name or "", svc.version or "", flag))
     return "\n".join(lines) + "\n"
+
+
+def render_summary(assessment: Assessment) -> str:
+    """Plain-text summary, from the same findings as every other report."""
+    risk = sev.risk_score(assessment.findings)
+    counts = _summary_dict(assessment)
+    lines = ["SECURITY ASSESSMENT SUMMARY", "=" * 60]
+    for label, value in (("Engagement", assessment.engagement), ("Authorized by", assessment.authorized_by),
+                         ("Target", assessment.target), ("URL", assessment.url),
+                         ("Domain", assessment.domain), ("Mode", assessment.scan_mode),
+                         ("Date", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))):
+        if value:
+            lines.append("%-14s %s" % (label + ":", value))
+    lines += ["", "Risk score:    %d/100 (%s)" % (risk, _risk_level(risk).upper()),
+              "Findings:      " + ", ".join("%d %s" % (counts[k], k) for k in
+                                            ("critical", "high", "medium", "low", "info")),
+              "Open ports:    %d" % counts["ports"], "Subdomains:    %d" % counts["subdomains"]]
+    if assessment.gaps:
+        lines += ["", "INCOMPLETE COVERAGE - no finding here does not mean no flaw:"]
+        lines += ["  - %s: %s" % (g["name"], g["status"]) for g in assessment.gaps]
+    lines += ["", "TOP FINDINGS"]
+    for finding in assessment.findings[:20]:
+        where = finding.host or assessment.target
+        if finding.port:
+            where += ":%d" % finding.port
+        lines.append("  [%s] %s (%s)" % (finding.severity.label.upper(), finding.title, where))
+    if not assessment.findings:
+        lines.append("  none")
+    lines += ["", "OPEN SERVICES"]
+    services = ["  %s:%d/%s %s %s" % (host.ip, svc.port, svc.proto, svc.name or "", svc.version or "")
+                for host in assessment.hosts for svc in host.services]
+    lines += [line.rstrip() for line in services] or ["  none"]
+    return "\n".join(lines) + "\n"
+
+
+def _gaps_banner(assessment: Assessment) -> str:
+    if not assessment.gaps:
+        return ""
+    items = "".join("<li>%s: %s</li>" % (_esc(g["name"]), _esc(g["status"])) for g in assessment.gaps)
+    return ('<div class="wrap"><div class="gaps" role="alert"><b>Incomplete coverage.</b> These steps gave '
+            'no usable result: the absence of findings there proves nothing.<ul>%s</ul></div></div>\n' % items)
 
 
 def render_html(assessment: Assessment) -> str:
@@ -573,7 +618,7 @@ def render_html(assessment: Assessment) -> str:
         '<button class="theme-toggle" type="button">☾ Dark</button></div>\n'
         "</header>\n"
         '<div class="statusline wrap">%(statusline)s</div>\n'
-        "%(attack)s\n"
+        "%(gaps)s%(attack)s\n"
         '<main class="layout wrap">\n%(spine)s\n<div class="content">\n'
         '<section id="findings"><div class="section-head"><h2><span class="idx">01</span>Findings</h2>'
         '<span class="meta" id="findings-count" data-total="%(nfind)d">%(nfind)d total</span></div>%(findings)s</section>\n'
@@ -598,6 +643,7 @@ def render_html(assessment: Assessment) -> str:
             "dossier": "".join(dossier),
             "gauge": _gauge(risk, level),
             "statusline": statusline,
+            "gaps": _gaps_banner(assessment),
             "attack": _attack_strip(assessment.findings),
             "spine": _spine(counts, total_findings),
             "findings": _findings_table(assessment.findings),

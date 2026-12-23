@@ -10,13 +10,16 @@ import re
 from typing import List, Optional
 
 from ..models import Finding, Service, Severity
-from ..severity import extract_cves, severity_for_cve
+from ..severity import extract_cves, severity_for_cve, severity_from_cvss
 
 _HOST_RE = re.compile(r"Nmap scan report for (\S+?)(?:\s+\(([0-9.]+)\))?\s*$")
 # e.g. "22/tcp    open  ssh           OpenSSH 6.6.1p1 ..."
 _PORT_RE = re.compile(r"^(\d{1,5})/(tcp|udp)\s+(\S+)\s+(\S+)(?:\s+(.*\S))?\s*$")
 # NSE script header: a single leading pipe, one space, an id containing a dash.
 _SCRIPT_HEADER_RE = re.compile(r"^\|_?\s([a-zA-Z0-9][\w.\-]*):")
+_NOT_VULNERABLE_RE = re.compile(r"\bnot vulnerable\b", re.IGNORECASE)
+# vulners: "CVE-2017-15906   5.3   https://vulners.com/..."
+_CVSS_RE = re.compile(r"CVE-\d{4}-\d+\s+(\d{1,2}(?:\.\d)?)\s")
 _RISK_RE = re.compile(r"Risk factor:\s*(\w+)", re.IGNORECASE)
 
 
@@ -62,8 +65,25 @@ def parse_services(text: str) -> List[Service]:
     return _parse_port_table(text, want_version=True)
 
 
-def _finding_from_block(script_id: str, block: str, host: Optional[str]) -> Finding:
+def _is_finding(block: str) -> bool:
+    """Whether a script block reports a flaw (``NOT VULNERABLE`` does not)."""
+    remaining, negated = _NOT_VULNERABLE_RE.subn("", block)
+    if "VULNERABLE" in remaining.upper():
+        return True
+    return not negated and bool(extract_cves(block))
+
+
+def _finding_from_block(script_id: str, block: str, host: Optional[str],
+                        port: Optional[int] = None) -> Finding:
     cves = extract_cves(block)
+    if script_id == "vulners":
+        # Deduced from the version banner: rate it by CVSS, never as confirmed.
+        cvss = max((float(v) for v in _CVSS_RE.findall(block)), default=None)
+        return Finding(
+            title="Known CVEs for the detected version (unconfirmed)",
+            severity=severity_from_cvss(cvss), cvss=cvss, host=host, port=port, cves=cves,
+            source="nmap-nse", template_id=script_id, evidence=block.strip()[:2000],
+        )
     known = [s for s in (severity_for_cve(c) for c in cves) if s is not None]
     if known:
         sev = max(known)
@@ -74,6 +94,7 @@ def _finding_from_block(script_id: str, block: str, host: Optional[str]) -> Find
         title=script_id,
         severity=sev,
         host=host,
+        port=port,
         cves=cves,
         source="nmap-nse",
         template_id=script_id,
@@ -84,6 +105,7 @@ def _finding_from_block(script_id: str, block: str, host: Optional[str]) -> Find
 def parse_vulns(text: str) -> List[Finding]:
     """Extract findings from nmap NSE ``vuln`` script output blocks."""
     host: Optional[str] = None
+    port: Optional[int] = None
     findings: List[Finding] = []
     cur_id: Optional[str] = None
     cur: List[str] = []
@@ -92,14 +114,20 @@ def parse_vulns(text: str) -> List[Finding]:
         nonlocal cur_id, cur
         if cur_id and cur:
             block = "\n".join(cur)
-            if "VULNERABLE" in block.upper() or extract_cves(block):
-                findings.append(_finding_from_block(cur_id, block, host))
+            if _is_finding(block):
+                findings.append(_finding_from_block(cur_id, block, host, port))
         cur_id, cur = None, []
 
     for raw in text.splitlines():
         maybe_host = _host_from_line(raw)
         if maybe_host:
-            host = maybe_host
+            flush()
+            host, port = maybe_host, None
+            continue
+        port_line = _PORT_RE.match(raw.strip())
+        if port_line or raw.startswith("Host script results"):
+            flush()
+            port = int(port_line.group(1)) if port_line else None
             continue
         header = _SCRIPT_HEADER_RE.match(raw)
         if header:

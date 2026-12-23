@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # =============================================================================
-# lib/targeting.sh — target classification, host extraction, and phase planning.
+# lib/targeting.sh — target classification, host extraction.
 # Pure functions, no side effects on source. Lets the scanner adapt its strategy
 # to the target type instead of always assuming a single IP.
 # =============================================================================
@@ -69,16 +69,4 @@ target_host() {
         *:*) t="${t%%:*}" ;;                     # host:port
     esac
     printf '%s' "$t"
-}
-
-# target_plan <type> : echo the space-separated recon phases best suited to a
-# target type. Used to adapt which phases run and in what emphasis.
-target_plan() {
-    case "$1" in
-        url)      echo "web network" ;;
-        cidr)     echo "network" ;;
-        ip|ipv6)  echo "network web" ;;
-        hostname) echo "osint network web" ;;
-        *)        echo "osint network web" ;;
-    esac
 }

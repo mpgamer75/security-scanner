@@ -54,7 +54,7 @@ run_network_scans() {
     local disc_flags; disc_flags="$(host_discovery_flags "${TARGET_TYPE:-ip}")"
     if [ -n "$disc_flags" ]; then
         execute_scan "Host Discovery (sweep)" \
-            'nmap $SCAN_NMAP_OPTS '"$disc_flags $cap"' "$SCAN_TARGET" 2>/dev/null || echo "Discovery failed"' \
+            'nmap $SCAN_NMAP_OPTS '"$disc_flags $cap"' "$SCAN_TARGET" 2>/dev/null || { echo "Discovery failed"; exit 1; }' \
             "$TIMEOUT_MEDIUM" "$OUTDIR/network/host_discovery.txt"
     else
         echo "Single host $SCAN_TARGET — port scan uses -Pn (assumed reachable)" > "$OUTDIR/network/host_discovery.txt"
@@ -62,13 +62,13 @@ run_network_scans() {
 
     if [ "$use_rustscan" = 1 ]; then
         execute_scan "RustScan Ultra-Fast" \
-            'rustscan -a "$SCAN_TARGET" --ulimit 5000 2>/dev/null || echo "RustScan failed"' \
+            'rustscan -a "$SCAN_TARGET" --ulimit 5000 2>/dev/null || { echo "RustScan failed"; exit 1; }' \
             "$TIMEOUT_MEDIUM" "$OUTDIR/network/rustscan.txt"
     fi
 
     if [ "$use_masscan" = 1 ]; then
         execute_scan "Masscan High-Speed" \
-            "$priv"' masscan "$SCAN_TARGET" $SCAN_EXCLUDE -p1-65535 --rate='"$(rate_cap 10000)"' 2>/dev/null || echo "Masscan failed (requires root)"' \
+            "$priv"' masscan "$SCAN_TARGET" $SCAN_EXCLUDE -p1-65535 --rate='"$(rate_cap 10000)"' 2>/dev/null || { echo "Masscan failed (requires root)"; exit 1; }' \
             "$TIMEOUT_LONG" "$OUTDIR/network/masscan.txt"
     fi
 
@@ -77,7 +77,7 @@ run_network_scans() {
     port_scan_args="$(build_port_scan_args "$root" "$mode" "$evasion" "$port_range" "$host_timeout")"
     execute_scan "Port Scanning (TCP)" \
         'nmap $SCAN_NMAP_OPTS '"$port_scan_args"' "$SCAN_TARGET"' \
-        "$TIMEOUT_LONG" "$OUTDIR/network/nmap_ports.txt" true
+        "$TIMEOUT_LONG" "$OUTDIR/network/nmap_ports.txt"
 
     local service_timeout="$TIMEOUT_LONG" service_host_timeout="15m"
     if [ "$QUICK_MODE" = true ]; then
@@ -110,7 +110,9 @@ run_network_scans() {
 
     export SCAN_CAP="$cap" SCAN_INTRUSIVE="$ALLOW_INTRUSIVE"
     execute_scan "SMB Enumeration" \
-        'smb_ports=$(timeout 20 nmap $SCAN_NMAP_OPTS $SCAN_CAP -Pn -p 139,445 --open -T4 "$SCAN_TARGET" 2>/dev/null \
+        'command -v nmap >/dev/null || { echo "nmap is not installed"; exit 127; }
+         rc=0
+         smb_ports=$(timeout 20 nmap $SCAN_NMAP_OPTS $SCAN_CAP -Pn -p 139,445 --open -T4 "$SCAN_TARGET" 2>/dev/null \
             | grep -oE "^(139|445)/tcp +open" | cut -d/ -f1 | sort -u | paste -sd,)
          if [ -z "$smb_ports" ]; then
              echo "SMB ports (139/445): NOT OPEN or FILTERED"
@@ -120,15 +122,15 @@ run_network_scans() {
          echo "=== SMB Version & Security ==="
          timeout 90 nmap $SCAN_NMAP_OPTS $SCAN_CAP -Pn -p "$smb_ports" \
              --script smb-protocols,smb-security-mode,smb-os-discovery \
-             --script-timeout 30s -T4 "$SCAN_TARGET" 2>/dev/null || echo "SMB version detection timeout"
+             --script-timeout 30s -T4 "$SCAN_TARGET" 2>/dev/null || { echo "SMB version detection timeout"; rc=1; }
          echo "=== SMB Critical Vulnerabilities ==="
          timeout 120 nmap $SCAN_NMAP_OPTS $SCAN_CAP -Pn -p "$smb_ports" --script smb-vuln-ms17-010 \
-             --script-timeout 25s -T4 "$SCAN_TARGET" 2>/dev/null || echo "SMB vuln scan timeout"
+             --script-timeout 25s -T4 "$SCAN_TARGET" 2>/dev/null || { echo "SMB vuln scan timeout"; rc=1; }
          if [ "$SCAN_INTRUSIVE" = true ]; then
              echo "=== SMB Shares & Users (intrusive) ==="
              timeout 90 nmap $SCAN_NMAP_OPTS $SCAN_CAP -Pn -p "$smb_ports" --script smb-enum-shares,smb-enum-users \
-                 --script-timeout 30s -T4 "$SCAN_TARGET" 2>/dev/null || echo "SMB enum timeout"
-             case "$SCAN_TARGET" in */*) exit 0 ;; esac
+                 --script-timeout 30s -T4 "$SCAN_TARGET" 2>/dev/null || { echo "SMB enum timeout"; rc=1; }
+             case "$SCAN_TARGET" in */*) exit "$rc" ;; esac
              if command -v smbclient >/dev/null 2>&1; then
                  echo "=== SMB Null Session Test ==="
                  timeout 25 smbclient -L "$SCAN_TARGET" -N 2>/dev/null | head -40
@@ -138,16 +140,17 @@ run_network_scans() {
                  timeout 60 enum4linux -U -S -G "$SCAN_TARGET" 2>/dev/null | head -80
              fi
          fi
-         exit 0' \
+         exit "$rc"' \
         "$TIMEOUT_LONG" "$OUTDIR/network/smb_enum.txt"
 
     execute_scan "SNMP Enumeration" \
         "$priv"' timeout 90 nmap $SCAN_NMAP_OPTS '"$cap"' -Pn -sU -p 161 --script snmp-info,snmp-sysdescr,snmp-processes,snmp-netstat \
-         --script-timeout 30s "$SCAN_TARGET" 2>&1 || echo "SNMP not accessible"' \
+         --script-timeout 30s "$SCAN_TARGET" 2>&1 || { echo "SNMP not accessible"; exit 1; }' \
         "$TIMEOUT_MEDIUM" "$OUTDIR/network/snmp_enum.txt"
 
     execute_scan "Banner Grabbing" \
-        'case "$SCAN_TARGET" in */*) echo "Skipped for a range (see nmap_services.txt)"; exit 0 ;; esac
+        'command -v nc >/dev/null || { echo "nc is not installed"; exit 127; }
+         case "$SCAN_TARGET" in */*) echo "Skipped for a range (see nmap_services.txt)"; exit 0 ;; esac
          for port in 21 22 23 25 80 110 143 443 3306 5432 8080; do
              echo "=== Port $port ==="
              timeout 5 nc -v -w 2 "$SCAN_TARGET" "$port" </dev/null 2>&1 || echo "Port $port: No banner"

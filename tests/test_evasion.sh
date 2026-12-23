@@ -44,10 +44,7 @@ assert_eq low  "$(waf_evasion_profile 'No WAF detected')"              "waf-none
 assert_eq ""   "$(gobuster_evasion_flags none)"                    "gob-none"
 assert_contains "$(gobuster_evasion_flags high)" "--delay"         "gob-delay"
 assert_contains "$(gobuster_evasion_flags high)" "--random-agent"  "gob-ua"
-assert_contains "$(nuclei_evasion_flags high)"   "-rate-limit"     "nuc-rl"
 
-# nuclei has no -jitter option: passing it made every WAF-aware scan fail
-assert_not_contains "$(nuclei_evasion_flags high)" "-jitter"       "nuc-no-jitter"
 
 # without raw sockets nmap aborts on packet-level tricks
 UNPRIV="$(nmap_evasion_flags high 0)"
