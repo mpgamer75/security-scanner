@@ -165,7 +165,9 @@ class Assessment:
     url: Optional[str] = None
     domain: Optional[str] = None
     scan_mode: str = "Standard"
-    version: str = "2.4.0"
+    version: str = "2.5.0"
+    engagement: Optional[str] = None
+    authorized_by: Optional[str] = None
     hosts: List[Host] = field(default_factory=list)
     findings: List[Finding] = field(default_factory=list)
     assets: Assets = field(default_factory=Assets)
@@ -177,6 +179,8 @@ class Assessment:
             "domain": self.domain,
             "scan_mode": self.scan_mode,
             "version": self.version,
+            "engagement": self.engagement,
+            "authorized_by": self.authorized_by,
             "hosts": [h.to_dict() for h in self.hosts],
             "findings": [f.to_dict() for f in self.findings],
             "assets": self.assets.to_dict(),

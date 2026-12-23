@@ -1,0 +1,9 @@
+.git
+.github
+output
+tests
+report/tests
+**/__pycache__
+redteam_*
+images_readme
+docs

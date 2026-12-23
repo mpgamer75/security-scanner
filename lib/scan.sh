@@ -12,8 +12,31 @@
 # =============================================================================
 
 # is_root : return 0 when the effective user can raw-socket scan.
+# NMAP_PRIVILEGED is nmap's own switch for binaries carrying CAP_NET_RAW (the
+# Docker image runs unprivileged that way).
 is_root() {
-    [ "$(id -u 2>/dev/null || echo 1000)" -eq 0 ]
+    [ -n "${NMAP_PRIVILEGED:-}" ] || [ "$(id -u 2>/dev/null || echo 1000)" -eq 0 ]
+}
+
+# priv_prefix : "sudo -n" when raw sockets need it and no password prompt would
+# block the scan, else nothing.
+priv_prefix() {
+    is_root && return 0
+    command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null && echo "sudo -n"
+    return 0
+}
+
+# nse_selection vuln|critical : NSE script expression. Brute-force, denial of
+# service and exploit scripts are never selected; intrusive ones (they may leave
+# traces or upset fragile services) need --allow-intrusive.
+nse_selection() {
+    local base deny="brute or dos or exploit"
+    case "$1" in
+        critical) base="(smb-vuln-* or ssl-* or http-vuln-* or ftp-vuln-* or ssh-hostkey or ssh2-enum-algos or sshv1)" ;;
+        *)        base="vuln" ;;
+    esac
+    [ "${ALLOW_INTRUSIVE:-false}" = true ] || deny="$deny or intrusive"
+    echo "$base and not ($deny)"
 }
 
 # nmap_scan_flag <is_root_bool> : -sS when privileged (1), else -sT.
@@ -51,11 +74,16 @@ build_port_scan_args() {
     local parts
     parts="$(nmap_scan_flag "$root") $(nmap_base_flags) $(nmap_timing_flags "$mode") $port_range"
     local ev
-    ev="$(nmap_evasion_flags "$evasion")"
+    ev="$(nmap_evasion_flags "$evasion" "$root")"
     [ -n "$ev" ] && parts="$parts $ev"
     # Aggressive + no-evasion is the only place the loud speed flags belong.
     if [ "$mode" = "aggressive" ] && [ "$evasion" = "none" ]; then
-        parts="$parts --min-rate 10000 --defeat-rst-ratelimit"
+        [ -n "${SCOPE_MAX_RATE:-}" ] || parts="$parts --min-rate 10000"
+        parts="$parts --defeat-rst-ratelimit"
+    fi
+    # The engagement cap comes last: nmap keeps the last --max-rate it sees.
+    if [ -n "${SCOPE_MAX_RATE:-}" ]; then
+        parts="$parts --max-rate $([ "$evasion" = high ] && rate_cap 100 || echo "$SCOPE_MAX_RATE")"
     fi
     [ -n "$host_timeout" ] && parts="$parts $host_timeout"
     echo "$parts" | tr -s ' '

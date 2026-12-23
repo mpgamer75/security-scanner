@@ -29,7 +29,7 @@ EOF
     echo -e "${NC}"
     echo "================================================================"
     echo -e "${WHITE}                    UNINSTALLATION SCRIPT${NC}"
-    echo -e "${CYAN}                         Version 2.4.0${NC}"
+    echo -e "${CYAN}                         Version 2.5.0${NC}"
     echo "================================================================"
     echo
 }
@@ -232,10 +232,10 @@ remove_custom_wordlists() {
     
     for location in "${wordlist_locations[@]}"; do
         if [ -d "$location" ]; then
-            # Vérifier si ce sont nos wordlists créées (petites tailles)
+            # Only remove the small wordlists we generated ourselves
             if [ -f "$location/common.txt" ]; then
                 local size; size=$(stat -c%s "$location/common.txt" 2>/dev/null || echo "0")
-                if [ "$size" -lt 1000 ]; then  # Moins de 1KB = probablement nos wordlists de base
+                if [ "$size" -lt 1000 ]; then  # under 1 KB: our generated fallback
                     found_wordlists+=("$location")
                 fi
             fi

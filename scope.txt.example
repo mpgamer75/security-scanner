@@ -1,0 +1,25 @@
+# Engagement scope for security-scanner. Anything not listed here is refused.
+# Copy to scope.txt, edit, then: security --scope scope.txt -t TARGET
+
+# --- Engagement (reference required) ---------------------------------------
+engagement: ACME-2026-01
+authorized-by: Jane Doe, CISO, ACME Corp
+
+# Optional: scan only during these hours (local time, may cross midnight).
+# window: 22:00-06:00
+
+# Optional: requests or packets per second, per tool. Tools then run one at a time.
+# max-rate: 100
+
+# --- Authorized targets ----------------------------------------------------
+192.0.2.0/24
+example.com
+*.example.com            # subdomains only; the line above covers the apex
+
+# Hosts on a cloud provider or CDN are refused unless their address is listed
+# above or they are named here. Check the provider's testing policy first.
+# third-party-ok: www.example.com
+
+# --- Exclusions (always win) -----------------------------------------------
+!192.0.2.10
+!vpn.example.com

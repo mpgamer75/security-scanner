@@ -61,5 +61,30 @@ assert_not_contains "$out" "newvalue" "config list does not print raw secrets"
 # config_cmd path prints the file path
 assert_contains "$(config_cmd path)" "config.env" "config path prints the file"
 
+# The file is data, not shell: nothing in it may run or touch other variables.
+MARK="$SECURITY_SCANNER_CONFIG_DIR/pwned"
+cat > "$(config_file)" <<CFG
+SHODAN_API_KEY=\$(touch $MARK)
+touch $MARK
+OUTDIR=/tmp/hijacked
+HUNTER_API_KEY="quoted-value"
+CENSYS_API_ID=bad"value
+CFG
+chmod 600 "$(config_file)"
+unset SHODAN_API_KEY HUNTER_API_KEY CENSYS_API_ID; OUTDIR=original
+load_config 2>/dev/null
+assert_eq "no" "$([ -e "$MARK" ] && echo yes || echo no)" "config file is never executed"
+assert_eq "original" "$OUTDIR" "config cannot set unrelated variables"
+assert_eq "" "$(get_key SHODAN_API_KEY)" "values with shell syntax are ignored"
+assert_eq "" "$(get_key CENSYS_API_ID)" "values that could break the curl config are ignored"
+assert_eq "quoted-value" "$(get_key HUNTER_API_KEY)" "quoted values are unquoted"
+assert_not_contains "$(env)" "quoted-value" "keys are not exported to child processes"
+
+chmod 666 "$(config_file)"; unset HUNTER_API_KEY; load_config 2>/dev/null
+assert_eq "" "$(get_key HUNTER_API_KEY)" "a file writable by others is refused"
+
+config_cmd set LD_PRELOAD /tmp/x >/dev/null 2>&1 && rc=0 || rc=1
+assert_eq "1" "$rc" "unknown keys cannot be stored"
+
 rm -rf "$SECURITY_SCANNER_CONFIG_DIR" 2>/dev/null || true
 finish

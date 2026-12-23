@@ -37,7 +37,7 @@ EVASION_OVERRIDE=""
 
 # real port-scan assembly through the script's own functions
 STEALTH_PS="$(build_port_scan_args 1 stealth high '--top-ports 1500' '')"
-assert_contains     "$STEALTH_PS" "-D RND"                 "ps-stealth-decoys"
+assert_not_contains "$STEALTH_PS" "-D "                    "ps-stealth-no-decoys"
 assert_not_contains "$STEALTH_PS" "--defeat-rst-ratelimit" "ps-stealth-not-loud"
 
 finish

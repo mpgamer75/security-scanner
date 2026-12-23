@@ -1,5 +1,51 @@
 # CHANGELOG
 
+## [2.5.0] - 2026-12-23
+
+### Breaking
+- **A scope is required.** Unattended runs (`-y`, or no terminal) need `--scope FILE`; at a
+  terminal you can confirm the target instead.
+- Invalid URLs and domains stop the run (they were only a warning).
+- The `exploit` phase and directory are now `guidance`; `-p exploit` still works.
+- `--output` must be a new or empty directory.
+- lib/ is mandatory: the degraded fallback mode is gone.
+- Host names without an open web port no longer get a web scan on a guessed URL.
+
+### Safety
+- Brute-force, DoS and exploit checks are never run. Until now every mode ran `ssh-brute`,
+  `ssh-run`, NSE scripts tagged `dos` with `unsafe=1`, and Nikto's denial-of-service tests.
+- Checks tagged *intrusive* moved behind `--allow-intrusive`.
+- Random decoys (`-D RND`) removed: they forged traffic from third parties' addresses.
+- Ctrl+C now terminates the running tools instead of leaving them in the background.
+- WhatWeb and wafw00f no longer follow redirects to other sites.
+
+### Added
+- `--scope`: allow/deny rules, third-party hosting check, time window, rate cap.
+- Hash-chained audit log, manifest, `security verify`, `--sign`.
+- SARIF and DefectDojo exports; `security diff` and `--diff`.
+- `--engagement-id`, `--allow-intrusive`, `--decoys`, `--update-templates`.
+
+### Security
+- User input is never interpolated into shell commands (command injection through `-u`).
+- `config.env` is parsed instead of sourced; API keys stay out of argument lists and the
+  environment of scan tools.
+- Installer: pinned versions, SHA-256 checks on the release and wordlists. Findomain is no
+  longer installed automatically (no pinned hash available).
+- Results are created owner-only (umask 077). OSINT lookups use HTTPS only.
+- Docker: pinned bases, unprivileged user, `NET_RAW` only, build failures are no longer hidden.
+
+### Fixed
+- Nuclei failed whenever a WAF was detected (`-jitter` does not exist).
+- Auto-detected URLs contained the progress messages.
+- The Docker image lacked `report/`, so it could not produce the HTML report.
+- Unprivileged stealth scans passed nmap options that need root.
+- Dork and guidance files started with a `cat` error.
+- The installer deleted `security`, `lib/` and `report/` from the clone it ran in.
+
+### Removed
+- hydra and sqlmap (installed, never used), the XSS payload list, `config.yml.example` (never
+  read), `README_EN.md`.
+
 ## [2.4.0] - 2026-07-25 — completion pass
 
 Finishes the v2.4 plan. Focus: the live running UI, a more dynamic/correct HTML report,

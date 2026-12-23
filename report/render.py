@@ -461,10 +461,14 @@ def render_markdown(assessment: Assessment) -> str:
     risk = sev.risk_score(assessment.findings)
     counts = _severity_counts(assessment.findings)
     lines = [
-        "# Red Team Assessment — %s" % assessment.target,
+        "# Security Assessment — %s" % assessment.target,
         "",
         "- **Target:** %s" % assessment.target,
     ]
+    if assessment.engagement:
+        lines.append("- **Engagement:** %s" % assessment.engagement)
+    if assessment.authorized_by:
+        lines.append("- **Authorized by:** %s" % assessment.authorized_by)
     if assessment.url:
         lines.append("- **URL:** %s" % assessment.url)
     if assessment.domain:
@@ -526,6 +530,9 @@ def render_html(assessment: Assessment) -> str:
     markdown_safe = _esc(render_markdown(assessment))
 
     dossier = ['<div><span class="k">Target</span><span class="v">%s</span></div>' % _esc(assessment.target)]
+    if assessment.engagement:
+        dossier.append('<div><span class="k">Engagement</span><span class="v">%s</span></div>'
+                       % _esc(assessment.engagement))
     if assessment.url:
         dossier.append('<div><span class="k">URL</span><span class="v">%s</span></div>' % _esc(assessment.url))
     if assessment.domain:
@@ -556,11 +563,11 @@ def render_html(assessment: Assessment) -> str:
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         '<meta name="color-scheme" content="light dark">\n'
-        "<title>Red Team Report — %(target)s</title>\n"
+        "<title>Security Assessment — %(target)s</title>\n"
         "<style>%(styles)s</style>\n</head>\n<body>\n"
-        '<div class="roe">Authorized assessment · Red team · Handle per rules of engagement</div>\n'
+        '<div class="roe">Authorized assessment · Handle per rules of engagement</div>\n'
         '<header class="masthead wrap">\n'
-        '<div class="masthead-id"><div class="eyebrow">Red Team Assessment // Field Report</div>'
+        '<div class="masthead-id"><div class="eyebrow">Security Assessment // Field Report</div>'
         "<h1>%(target)s</h1><div class=\"dossier\">%(dossier)s</div></div>\n"
         '<div class="masthead-side">%(gauge)s'
         '<button class="theme-toggle" type="button">☾ Dark</button></div>\n'
@@ -575,11 +582,11 @@ def render_html(assessment: Assessment) -> str:
         '<section id="surface"><div class="section-head"><h2><span class="idx">03</span>Attack Surface</h2>'
         '<span class="meta">%(nports)d services</span></div>%(surface)s</section>\n'
         '<section id="osint"><div class="section-head"><h2><span class="idx">04</span>OSINT &amp; Assets</h2></div>%(osint)s</section>\n'
-        '<section id="guidance"><div class="section-head"><h2><span class="idx">05</span>Exploitation Guidance</h2>'
+        '<section id="guidance"><div class="section-head"><h2><span class="idx">05</span>Guidance</h2>'
         '<span class="meta">indication only · authorized ROE</span></div>%(guidance)s</section>\n'
         '<section id="recommendations"><div class="section-head"><h2><span class="idx">06</span>Recommendations</h2></div>%(recs)s</section>\n'
         "</div>\n</main>\n"
-        '<footer class="foot wrap"><span>Security Scanner v%(version)s · Red Team Field Report</span>'
+        '<footer class="foot wrap"><span>Security Scanner v%(version)s · Field Report</span>'
         "<span>Generated %(gen)s · Authorized testing only</span></footer>\n"
         '<script id="report-data" type="application/json">%(payload)s</script>\n'
         '<script id="navigator-data" type="application/json">%(navigator)s</script>\n'

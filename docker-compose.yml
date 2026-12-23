@@ -1,30 +1,15 @@
-version: "3.8"
-
+# One-shot tool, not a service:
+#   mkdir -p output && cp scope.txt output/
+#   docker compose run --rm scanner --scope scope.txt -t TARGET
 services:
   scanner:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: security-scanner:2.4.0
-    container_name: security-scanner
-    # Allow raw socket access for nmap/masscan
-    cap_add:
-      - NET_ADMIN
-      - NET_RAW
-    # Mount output directory for results
+    build: .
+    image: security-scanner:2.5.0
+    # Raw sockets for nmap / masscan; every other capability is dropped.
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]
+    # The container user is uid 1000. If yours differs, make ./output writable to it.
     volumes:
       - ./output:/scanner/output
-    # Use host network for scanning (optional, enables full network access)
-    # network_mode: host
-    environment:
-      - TERM=xterm-256color
-    # Interactive mode for the CLI
     stdin_open: true
     tty: true
-    # Remove container after completion (use 'restart: unless-stopped' for daemon mode)
-    # restart: unless-stopped
-
-# Named volume for persistent output
-volumes:
-  scanner-output:
-    driver: local

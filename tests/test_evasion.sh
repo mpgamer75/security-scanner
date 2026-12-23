@@ -5,6 +5,8 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$DIR/helpers.sh"
 # shellcheck source=lib/evasion.sh
 source "$DIR/../lib/evasion.sh"
+# shellcheck source=lib/targeting.sh
+source "$DIR/../lib/targeting.sh"
 
 echo "evasion:"
 
@@ -15,7 +17,7 @@ assert_contains "$(nmap_evasion_flags med)"  "-f"               "ev-med-frag"
 assert_contains "$(nmap_evasion_flags med)"  "--data-length"    "ev-med-dl"
 
 HIGH="$(nmap_evasion_flags high)"
-assert_contains     "$HIGH" "-D RND"                 "ev-high-decoys"
+assert_not_contains "$HIGH" "-D "                    "ev-high-no-decoys"
 assert_contains     "$HIGH" "--source-port 53"       "ev-high-sourceport"
 assert_contains     "$HIGH" "--scan-delay"           "ev-high-delay"
 assert_contains     "$HIGH" "--max-rate"             "ev-high-maxrate"
@@ -43,5 +45,24 @@ assert_eq ""   "$(gobuster_evasion_flags none)"                    "gob-none"
 assert_contains "$(gobuster_evasion_flags high)" "--delay"         "gob-delay"
 assert_contains "$(gobuster_evasion_flags high)" "--random-agent"  "gob-ua"
 assert_contains "$(nuclei_evasion_flags high)"   "-rate-limit"     "nuc-rl"
+
+# nuclei has no -jitter option: passing it made every WAF-aware scan fail
+assert_not_contains "$(nuclei_evasion_flags high)" "-jitter"       "nuc-no-jitter"
+
+# without raw sockets nmap aborts on packet-level tricks
+UNPRIV="$(nmap_evasion_flags high 0)"
+for flag in "--mtu" "--source-port" "--data-length"; do
+    assert_not_contains "$UNPRIV" "$flag" "ev-unpriv-no$flag"
+done
+assert_contains "$UNPRIV" "--max-rate" "ev-unpriv-rate"
+
+# decoys: explicit addresses only, never random third parties
+DECOYS="192.0.2.5,ME"
+assert_contains "$(nmap_evasion_flags low)" "-D 192.0.2.5,ME" "decoys-explicit"
+DECOYS=""
+validate_decoys "192.0.2.5,ME" && ok=yes || ok=no;  assert_eq yes "$ok" "decoys-valid"
+for bad in "RND:8" "RND" "example.com" "" "1.2.3.4 --script=x"; do
+    validate_decoys "$bad" && ok=yes || ok=no;      assert_eq no "$ok" "decoys-refused [$bad]"
+done
 
 finish

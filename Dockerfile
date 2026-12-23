@@ -1,71 +1,49 @@
-FROM kalilinux/kali-rolling:latest
+# Go tools are built from pinned versions; a failed build fails the image.
+FROM golang:1.24-bookworm@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac AS gotools
+RUN apt-get update && apt-get install -y --no-install-recommends libpcap-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.6.6 \
+    && go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.2.4 \
+    && go install github.com/tomnomnom/assetfinder@v0.1.1
+
+# The base image is pinned, but Kali is a rolling release: apt packages below
+# are whatever its repositories serve on build day.
+FROM kalilinux/kali-rolling:latest@sha256:cfd1eff8ffa42665ba7f0d3aa34669f9d9e76cecddc8b01ab0c1117c8f6c6a30
 
 LABEL maintainer="mpgamer75" \
-      description="Security Scanner - Red Team Assessment Tool" \
-      version="2.4.0"
+      description="Security Scanner - authorized security assessment" \
+      version="2.5.0"
 
-# Avoid interactive prompts during installation
 ENV DEBIAN_FRONTEND=noninteractive
-
-# Install system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    nmap \
-    masscan \
-    gobuster \
-    sqlmap \
-    whois \
-    nikto \
-    whatweb \
-    dnsutils \
-    openssl \
-    curl \
-    wget \
-    git \
-    python3 \
-    python3-pip \
-    netcat-traditional \
-    enum4linux \
-    smbclient \
-    sslscan \
-    hydra \
-    golang-go \
-    jq \
-    && apt-get clean \
+    ca-certificates curl dirb dnsutils enum4linux gobuster gpg jq libcap2-bin libpcap0.8 \
+    masscan netcat-traditional nikto nmap openssl procps python3 python3-pip \
+    smbclient sslscan whatweb whois \
     && rm -rf /var/lib/apt/lists/*
+RUN pip3 install --no-cache-dir --break-system-packages wafw00f==2.4.2
 
-# Install pinned Go tools
-ENV GOPATH=/root/go
-ENV PATH=$GOPATH/bin:$PATH
-
-RUN go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.6.6 2>/dev/null || true && \
-    go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.2.4 2>/dev/null || true && \
-    go install github.com/tomnomnom/assetfinder@v0.1.1 2>/dev/null || true
-
-# Install Python tools
-RUN pip3 install wafw00f --break-system-packages 2>/dev/null || pip3 install wafw00f || true
-
-# Create non-root user for running scans
-RUN useradd -m -s /bin/bash scanner
-
-# Set up working directory
-WORKDIR /scanner
-
-# Copy scanner files
-COPY security /usr/local/bin/security
-COPY html_generator.py /usr/local/bin/html_generator.py
+COPY --from=gotools /go/bin/ /usr/local/bin/
+COPY security html_generator.py /usr/local/bin/
 COPY lib/ /usr/local/bin/lib/
+COPY report/ /usr/local/bin/report/
 
-# Make scripts executable
-RUN chmod +x /usr/local/bin/security
+# Run unprivileged: only nmap and masscan get the raw-socket capability. Kali's
+# /usr/bin/nmap is a wrapper; the real binary ships with more capabilities than
+# we grant the container, which would keep it from starting.
+RUN chmod 755 /usr/local/bin/security \
+    && setcap cap_net_raw+eip /usr/lib/nmap/nmap \
+    && setcap cap_net_raw+eip /usr/bin/masscan \
+    && mkdir -p /usr/share/wordlists \
+    && ln -sfn /usr/share/dirb/wordlists /usr/share/wordlists/dirb \
+    && useradd -m -s /bin/bash scanner \
+    && install -d -o scanner -g scanner /scanner/output
+ENV NMAP_PRIVILEGED=1
 
-# Set up output directory with correct permissions
-RUN mkdir -p /scanner/output && chown scanner:scanner /scanner/output
-
-# Set restrictive umask for output files
-ENV UMASK=077
-
+USER scanner
+# Nuclei finds nothing without templates; bake them in and check they are there.
+RUN nuclei -update-templates && test -d "$HOME/nuclei-templates/http"
+WORKDIR /scanner/output
 VOLUME ["/scanner/output"]
 
-# Default entrypoint runs as root (nmap requires it for raw sockets)
 ENTRYPOINT ["/usr/local/bin/security"]
 CMD ["--help"]

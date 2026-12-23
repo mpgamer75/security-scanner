@@ -49,7 +49,7 @@ assert_contains     "$NONROOT" "-sT"                "bps-nonroot-connect"
 assert_not_contains "$NONROOT" "-sS"                "bps-nonroot-no-syn"
 
 STEALTH="$(build_port_scan_args 1 stealth high '--top-ports 1500' '--host-timeout 20m')"
-assert_contains     "$STEALTH" "-D RND"                 "bps-stealth-decoys"
+assert_not_contains "$STEALTH" "-D "                    "bps-stealth-no-decoys"
 assert_contains     "$STEALTH" "--scan-delay"           "bps-stealth-delay"
 assert_not_contains "$STEALTH" "--defeat-rst-ratelimit" "bps-stealth-not-loud"
 assert_not_contains "$STEALTH" "-T4"                    "bps-stealth-not-fast"
@@ -58,5 +58,24 @@ assert_not_contains "$STEALTH" "-T4"                    "bps-stealth-not-fast"
 AGGR="$(build_port_scan_args 1 aggressive none '-p-' '--host-timeout 15m')"
 assert_contains "$AGGR" "-T5"                    "bps-aggr-fast"
 assert_contains "$AGGR" "--defeat-rst-ratelimit" "bps-aggr-loud-ok"
+
+# NSE policy: brute-force, DoS and exploit scripts are never selected.
+for allow in false true; do
+    ALLOW_INTRUSIVE=$allow
+    for kind in vuln critical; do
+        SEL="$(nse_selection $kind)"
+        assert_contains     "$SEL" "and not (brute or dos or exploit" "nse-$kind-deny ($allow)"
+        assert_not_contains "$SEL" "ssh-*"                            "nse-$kind-no-ssh-glob ($allow)"
+        # Ask the real nmap which scripts that selects, when it is installed.
+        if command -v nmap >/dev/null 2>&1; then
+            CATS="$(nmap --script-help "$SEL" 2>/dev/null | grep '^Categories:')"
+            assert_contains "$CATS" "vuln" "nse-$kind-selects-something ($allow)"
+            for forbidden in brute dos exploit; do
+                assert_not_contains "$CATS" "$forbidden" "nse-$kind-real-no-$forbidden ($allow)"
+            done
+            [ "$allow" = false ] && assert_not_contains "$CATS" "intrusive" "nse-$kind-real-no-intrusive"
+        fi
+    done
+done
 
 finish

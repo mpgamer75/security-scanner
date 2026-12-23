@@ -157,7 +157,8 @@ _ui_result_row() {
 
 # ---- The scan runner --------------------------------------------------------
 # execute_scan <name> <command> <timeout> <output> [critical=false]
-# Signature preserved so the ~30 existing call sites need no changes.
+# <command> runs under `bash -c`. It must read user input from exported variables
+# (SCAN_TARGET, SCAN_URL, ...), never have it interpolated.
 execute_scan() {
     local name="$1" command="$2" timeout_s="$3" output="$4" critical="${5:-false}"
     local parallel="${UI_PARALLEL:-0}" tag=''
@@ -170,6 +171,20 @@ execute_scan() {
     command -v log_info >/dev/null 2>&1 && log_info "Starting scan: $name (timeout: ${timeout_s}s)"
     mkdir -p "$(dirname "$output")" 2>/dev/null || true
 
+    # Engagement window (lib/scope.sh): start nothing once it has closed, and
+    # never let a step run past it.
+    if command -v scope_seconds_left >/dev/null 2>&1; then
+        local left; left="$(scope_seconds_left)"
+        if [ "$left" -eq 0 ]; then
+            printf '  %b%s%b  %s — skipped: outside the authorized window\n' \
+                "${YELLOW:-}" "${UI_STOP:-!}" "${NC:-}" "$name"
+            command -v audit_event >/dev/null 2>&1 && audit_event step_skipped "name=$name" "reason=outside window"
+            CURRENT_SCAN=""
+            return 0
+        fi
+        [ "$left" -lt "$timeout_s" ] && timeout_s="$left"
+    fi
+
     # --resume: skip a step whose output already exists and is non-empty.
     if [ "${UI_RESUME:-0}" = 1 ] && [ -s "$output" ]; then
         [ -n "$tag" ] && printf '%b%s%b ' "${GRAY:-}" "$tag" "${NC:-}"
@@ -177,6 +192,8 @@ execute_scan() {
         CURRENT_SCAN=""
         return 0
     fi
+
+    command -v audit_event >/dev/null 2>&1 && audit_event step_start "name=$name" "command=$command"
 
     # Non-TTY or inside a parallel group: no spinner, no carriage returns —
     # just atomic start/result lines that are safe to interleave.
@@ -192,7 +209,10 @@ execute_scan() {
         if [ "${SCAN_INTERRUPTED:-false}" = true ]; then
             rc=130
         else
-            timeout "$timeout_s" bash -c "$command" > "$output" 2>&1 || rc=$?
+            # Background + wait: bash only runs signal handlers between
+            # foreground commands, so an interrupt would wait for the tool.
+            timeout "$timeout_s" bash -c "$command" > "$output" 2>&1 &
+            wait $! || rc=$?
         fi
         _ui_finish_row "$rc" "$name" "$output" "$critical"
         return $?
@@ -237,14 +257,19 @@ _ui_finish_row() {
     local rc="$1" name="$2" output="$3" critical="$4" lines
     CURRENT_SCAN=""
     lines="$(_ui_line_count "$output")"
-
+    # Markers go in before the output is hashed for the audit trail.
     if [ "$rc" -eq 130 ] || [ "${SCAN_INTERRUPTED:-false}" = true ]; then
         echo "SCAN INTERRUPTED" >> "$output" 2>/dev/null || true
+    elif [ "$rc" -eq 124 ]; then
+        echo "TIMEOUT AFTER ${name} step" >> "$output" 2>/dev/null || true
+    fi
+    command -v audit_step_end >/dev/null 2>&1 && audit_step_end "$name" "$rc" "$output"
+
+    if [ "$rc" -eq 130 ] || [ "${SCAN_INTERRUPTED:-false}" = true ]; then
         _ui_result_row stop "$name" "$lines"
         return 0
     fi
     if [ "$rc" -eq 124 ]; then
-        echo "TIMEOUT AFTER ${name} step" >> "$output" 2>/dev/null || true
         _ui_result_row timeout "$name" "$lines"
         command -v log_warn >/dev/null 2>&1 && log_warn "Timeout: $name"
         [ "$critical" = true ] && [ ! -s "$output" ] && return 1

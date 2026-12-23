@@ -6,6 +6,7 @@ MITRE-tagged findings model.
 """
 from __future__ import annotations
 
+import json
 import os
 from typing import List
 
@@ -21,6 +22,14 @@ def _read(*parts: str) -> str:
             return handle.read()
     except (FileNotFoundError, NotADirectoryError, IsADirectoryError, OSError):
         return ""
+
+
+def _engagement(outdir: str) -> dict:
+    try:
+        data = json.loads(_read(outdir, "reports", "engagement.json") or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _group_hosts(services: List[Service], fallback_host: str) -> List[Host]:
@@ -68,6 +77,9 @@ def build_assessment(
         domain=domain or None,
         scan_mode=scan_mode,
     )
+    engagement = _engagement(outdir)
+    assessment.engagement = engagement.get("engagement") or None
+    assessment.authorized_by = engagement.get("authorized_by") or None
 
     services: List[Service] = []
     services += nmap.parse_ports(_read(outdir, "network", "nmap_ports.txt"))

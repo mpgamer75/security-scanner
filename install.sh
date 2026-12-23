@@ -1,4 +1,36 @@
 #!/bin/bash
+# =============================================================================
+# Security Scanner installer.
+#
+# From a clone, it installs that clone. Run on its own, it downloads the release
+# below and checks every file against SHA256SUMS, whose own hash is pinned here:
+# trusting this script is enough to trust what it installs.
+# Maintainers: run scripts/update-checksums.sh after changing any shipped file.
+# =============================================================================
+
+SCANNER_REF="${SCANNER_REF:-v2.5.0}"
+SUMS_SHA256="c75e1b82e19e14fc71a981f0f22663f08953c61da9e470eb8095eba948a4af4c"
+REPO_RAW="https://raw.githubusercontent.com/mpgamer75/security-scanner"
+
+# Pinned third-party versions. Go checks modules against its checksum database.
+SUBFINDER_VERSION="v2.6.6"
+NUCLEI_VERSION="v3.2.4"
+ASSETFINDER_VERSION="v0.1.1"
+RUSTSCAN_VERSION="2.4.1"
+WAFW00F_VERSION="2.4.2"
+WORDLISTS_BASE="https://raw.githubusercontent.com/danielmiessler/SecLists/2024.4/Discovery/Web-Content"
+COMMON_SHA256="b1eea4996827701a1ba2e013e7fbda223c64f90a23f54c437a8db00ab1db62b8"
+BIG_SHA256="bc0e8d7c752a4d5879cc7abe62a6875cf7283262ee21756d37e9cfe028f3ef60"
+
+# fetch_verified <url> <sha256> <output> : download, keep only if the hash matches.
+fetch_verified() {
+    curl -fsSL --proto '=https' --connect-timeout 10 --max-time 120 "$1" -o "$3" || return 1
+    if ! echo "$2  $3" | sha256sum --check --status; then
+        echo -e "${RED}[ERROR]${NC} Checksum mismatch: $1" >&2
+        rm -f "$3"
+        return 1
+    fi
+}
 
 # Terminal color codes
 RED='\033[0;31m'
@@ -29,7 +61,7 @@ EOF
     echo -e "${NC}"
     echo "================================================================"
     echo -e "${WHITE}                      INSTALLATION SCRIPT${NC}"
-    echo -e "${CYAN}                         Version 2.4.0${NC}"
+    echo -e "${CYAN}                         Version 2.5.0${NC}"
     echo "================================================================"
     echo
 }
@@ -58,7 +90,7 @@ install_tools() {
     echo -e "${CYAN}[INFO]${NC} Checking required tools..."
     
     # Full list of tools used by the scanner
-    local tools=(nmap masscan gobuster sqlmap whois nikto whatweb dig openssl curl wget git python3-pip nc netcat enum4linux smbclient sslscan hydra)
+    local tools=(nmap masscan gobuster whois nikto whatweb dig openssl curl wget git python3-pip nc netcat enum4linux smbclient sslscan)
     local missing=()
     
     for tool in "${tools[@]}"; do
@@ -85,83 +117,59 @@ install_tools() {
     if command -v apt &> /dev/null; then
         sudo apt update
         # Install system tools
-        sudo apt install -y nmap masscan gobuster sqlmap whois nikto whatweb dnsutils openssl curl wget git python3-pip netcat-traditional enum4linux smbclient sslscan hydra 2>/dev/null || {
+        sudo apt install -y nmap masscan gobuster whois nikto whatweb dnsutils openssl curl wget git python3-pip netcat-traditional enum4linux smbclient sslscan 2>/dev/null || {
             echo -e "${YELLOW}[WARNING]${NC} Some packages may not be available, continuing..."
         }
         
     elif command -v yum &> /dev/null; then
-        sudo yum install -y nmap masscan gobuster sqlmap whois nikto whatweb bind-utils openssl curl wget git python3-pip nc enum4linux smbclient sslscan hydra 2>/dev/null || {
+        sudo yum install -y nmap masscan gobuster whois nikto whatweb bind-utils openssl curl wget git python3-pip nc enum4linux smbclient sslscan 2>/dev/null || {
             echo -e "${YELLOW}[WARNING]${NC} Some packages may not be available, continuing..."
         }
         
     elif command -v pacman &> /dev/null; then
-        sudo pacman -S --noconfirm nmap masscan gobuster sqlmap whois nikto whatweb bind-tools openssl curl wget git python-pip gnu-netcat smbclient hydra 2>/dev/null || {
+        sudo pacman -S --noconfirm nmap masscan gobuster whois nikto whatweb bind-tools openssl curl wget git python-pip gnu-netcat smbclient 2>/dev/null || {
             echo -e "${YELLOW}[WARNING]${NC} Some packages may not be available, continuing..."
         }
     fi
     
     # Install Go tools if Go is available
-    # Pinned Go tool versions for reproducible installs
-    SUBFINDER_VERSION="v2.6.6"
-    NUCLEI_VERSION="v3.2.4"
-    ASSETFINDER_VERSION="v0.1.1"
-
     if command -v go &> /dev/null; then
         echo -e "${CYAN}[INFO]${NC} Installing Go-based tools (pinned versions)..."
 
         if ! command -v subfinder &> /dev/null; then
             echo -e "${CYAN}[INFO]${NC} Installing subfinder ${SUBFINDER_VERSION}..."
-            go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@${SUBFINDER_VERSION} 2>/dev/null || {
+            go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@"${SUBFINDER_VERSION}" 2>/dev/null || {
                 echo -e "${YELLOW}[WARNING]${NC} Subfinder installation failed"
             }
         fi
 
         if ! command -v nuclei &> /dev/null; then
             echo -e "${CYAN}[INFO]${NC} Installing nuclei ${NUCLEI_VERSION}..."
-            go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@${NUCLEI_VERSION} 2>/dev/null || {
+            go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@"${NUCLEI_VERSION}" 2>/dev/null || {
                 echo -e "${YELLOW}[WARNING]${NC} Nuclei installation failed"
             }
         fi
 
         if ! command -v assetfinder &> /dev/null; then
             echo -e "${CYAN}[INFO]${NC} Installing assetfinder ${ASSETFINDER_VERSION}..."
-            go install -v github.com/tomnomnom/assetfinder@${ASSETFINDER_VERSION} 2>/dev/null || {
+            go install -v github.com/tomnomnom/assetfinder@"${ASSETFINDER_VERSION}" 2>/dev/null || {
                 echo -e "${YELLOW}[WARNING]${NC} Assetfinder installation failed"
             }
-        fi
-        
-        if ! command -v findomain &> /dev/null; then
-            echo -e "${CYAN}[INFO]${NC} Installing findomain..."
-            # Findomain requires a direct binary download
-            if wget -q https://github.com/Findomain/Findomain/releases/latest/download/findomain-linux -O /tmp/findomain 2>/dev/null; then
-                sudo mv /tmp/findomain /usr/local/bin/findomain
-                sudo chmod +x /usr/local/bin/findomain
-                echo -e "${GREEN}[OK]${NC} Findomain installed"
-            else
-                echo -e "${YELLOW}[WARNING]${NC} Findomain installation failed"
-            fi
         fi
         
         if ! command -v rustscan &> /dev/null; then
             echo -e "${CYAN}[INFO]${NC} Installing rustscan..."
             # RustScan installation via cargo or binary
             if command -v cargo &> /dev/null; then
-                cargo install rustscan 2>/dev/null || {
+                cargo install rustscan --version "$RUSTSCAN_VERSION" --locked 2>/dev/null || {
                     echo -e "${YELLOW}[WARNING]${NC} RustScan installation failed"
                 }
             else
                 echo -e "${YELLOW}[INFO]${NC} Cargo not found, skipping RustScan"
             fi
         fi
-        
-        if ! command -v wafw00f &> /dev/null; then
-            echo -e "${CYAN}[INFO]${NC} Installing wafw00f..."
-            go install -v github.com/EnableSecurity/wafw00f@latest 2>/dev/null || {
-                echo -e "${YELLOW}[WARNING]${NC} wafw00f installation failed"
-            }
-        fi
     else
-        echo -e "${YELLOW}[WARNING]${NC} Go not found. Some tools (subfinder, nuclei, assetfinder, findomain) will not be installed."
+        echo -e "${YELLOW}[WARNING]${NC} Go not found. Some tools (subfinder, nuclei, assetfinder) will not be installed."
         echo -e "${CYAN}[TIP]${NC} Install Go with: sudo apt install golang-go"
     fi
     
@@ -169,13 +177,10 @@ install_tools() {
     echo -e "${CYAN}[INFO]${NC} Installing Python-based tools..."
     
     if command -v pip3 &> /dev/null; then
-        # Note: theHarvester and Shodan removed from automatic installation (v2.3.2)
-        # theHarvester public sources are obsolete, Shodan requires paid API key
-        
         # Install wafw00f (Python version)
         if ! command -v wafw00f &> /dev/null; then
             echo -e "${CYAN}[INFO]${NC} Installing wafw00f..."
-            pip3 install wafw00f --break-system-packages 2>/dev/null || pip3 install wafw00f || {
+            pip3 install "wafw00f==$WAFW00F_VERSION" --break-system-packages 2>/dev/null || pip3 install "wafw00f==$WAFW00F_VERSION" || {
                 echo -e "${YELLOW}[WARNING]${NC} wafw00f installation failed"
             }
         fi
@@ -187,17 +192,19 @@ install_tools() {
 }
 
 download_wordlist() {
-    local url="$1"
-    local output="$2"
-    local use_sudo="$3"
-    
-    if [ "$use_sudo" = true ]; then
-        curl -sSL --connect-timeout 10 --max-time 60 "$url" | sudo tee "$output" > /dev/null 2>&1
+    local url="$1" sum="$2" output="$3" use_sudo="$4" tmp rc=0
+    tmp="$(mktemp)" || return 1
+    if fetch_verified "$url" "$sum" "$tmp"; then
+        if [ "$use_sudo" = true ]; then
+            sudo install -m 644 "$tmp" "$output" || rc=1
+        else
+            install -m 644 "$tmp" "$output" || rc=1
+        fi
     else
-        curl -sSL --connect-timeout 10 --max-time 60 "$url" -o "$output" 2>/dev/null
+        rc=1
     fi
-    
-    return $?
+    rm -f "$tmp"
+    return "$rc"
 }
 
 install_wordlists() {
@@ -238,51 +245,20 @@ install_wordlists() {
     
     echo -e "${CYAN}[INFO]${NC} Downloading wordlists..."
     
-    # Wordlist sources (in order of preference)
-    local common_sources=(
-        "https://raw.githubusercontent.com/v0re/dirb/master/wordlists/common.txt"
-        "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/common.txt"
-        "https://raw.githubusercontent.com/maurosoria/dirsearch/master/db/dicc.txt"
-    )
-    
-    local big_sources=(
-        "https://raw.githubusercontent.com/v0re/dirb/master/wordlists/big.txt"
-        "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/big.txt"
-        "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/directory-list-2.3-medium.txt"
-    )
-    
-    # Download common.txt
-    local downloaded=false
-    for url in "${common_sources[@]}"; do
-        echo -e "${CYAN}[INFO]${NC} Trying to download common.txt from $(echo $url | cut -d'/' -f3)..."
-        if download_wordlist "$url" "$wordlist_dir/common.txt" "$use_sudo"; then
-            echo -e "${GREEN}[OK]${NC} Downloaded common.txt"
-            downloaded=true
-            break
-        fi
-    done
-    
-    if [ "$downloaded" = false ]; then
+    if download_wordlist "$WORDLISTS_BASE/common.txt" "$COMMON_SHA256" "$wordlist_dir/common.txt" "$use_sudo"; then
+        echo -e "${GREEN}[OK]${NC} Downloaded common.txt"
+    else
         echo -e "${YELLOW}[FALLBACK]${NC} Creating minimal common.txt"
         create_minimal_common "$wordlist_dir/common.txt" "$use_sudo"
     fi
-    
-    # Download big.txt
-    downloaded=false
-    for url in "${big_sources[@]}"; do
-        echo -e "${CYAN}[INFO]${NC} Trying to download big.txt from $(echo $url | cut -d'/' -f3)..."
-        if download_wordlist "$url" "$wordlist_dir/big.txt" "$use_sudo"; then
-            echo -e "${GREEN}[OK]${NC} Downloaded big.txt"
-            downloaded=true
-            break
-        fi
-    done
-    
-    if [ "$downloaded" = false ]; then
+
+    if download_wordlist "$WORDLISTS_BASE/big.txt" "$BIG_SHA256" "$wordlist_dir/big.txt" "$use_sudo"; then
+        echo -e "${GREEN}[OK]${NC} Downloaded big.txt"
+    else
         echo -e "${YELLOW}[FALLBACK]${NC} Creating minimal big.txt"
         create_minimal_big "$wordlist_dir/big.txt" "$use_sudo"
     fi
-    
+
     echo -e "${GREEN}[COMPLETED]${NC} Wordlists setup completed"
 }
 
@@ -475,101 +451,53 @@ install_nuclei_templates() {
     fi
 }
 
+# fetch_release <dir> : download and verify the release into <dir>. The tag is
+# tried first, then main; the pinned hash decides whether either is acceptable.
+fetch_release() {
+    local dir="$1" ref sum file
+    for ref in "$SCANNER_REF" main; do
+        fetch_verified "$REPO_RAW/$ref/SHA256SUMS" "$SUMS_SHA256" "$dir/SHA256SUMS" 2>/dev/null && break
+        ref=""
+    done
+    if [ -z "$ref" ]; then
+        echo -e "${RED}[ERROR]${NC} No release matches this installer. Download a fresh install.sh." >&2
+        return 1
+    fi
+    while read -r sum file; do
+        mkdir -p "$dir/$(dirname "$file")"
+        fetch_verified "$REPO_RAW/$ref/$file" "$sum" "$dir/$file" || return 1
+    done < "$dir/SHA256SUMS"
+}
+
 install_scanner() {
+    local here="" source_dir tmp="" dest="${INSTALL_DIR:-/usr/local/bin}" sudo_cmd="sudo"
     echo -e "${CYAN}[INFO]${NC} Installing Security Scanner..."
 
-    # Download the main script
-    if ! curl -sSL https://raw.githubusercontent.com/mpgamer75/security-scanner/main/security -o security; then
-        echo -e "${RED}[ERROR]${NC} Failed to download scanner script"
-        exit 1
+    [ -f "${BASH_SOURCE[0]:-}" ] && here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [ -n "$here" ] && [ -f "$here/security" ] && [ -f "$here/lib/scope.sh" ] && [ -d "$here/report" ]; then
+        source_dir="$here"
+        echo -e "${GREEN}[OK]${NC} Installing from $here"
+    else
+        tmp="$(mktemp -d)" || exit 1
+        fetch_release "$tmp" || { rm -rf "$tmp"; exit 1; }
+        source_dir="$tmp"
+        echo -e "${GREEN}[OK]${NC} Release downloaded and verified"
     fi
 
-    # Download the HTML generator
-    if ! curl -sSL https://raw.githubusercontent.com/mpgamer75/security-scanner/main/html_generator.py -o html_generator.py; then
-        echo -e "${YELLOW}[WARNING]${NC} Failed to download HTML generator"
-        echo -e "${YELLOW}[INFO]${NC} HTML reports will not be available"
-    fi
-
-    # Download the report package (parsers + findings model + renderer).
-    # The package must sit next to html_generator.py so it can be imported.
-    install_report_package
-
-    # Download the lib/ bash modules (targeting/evasion/scan/parallel/osint/
-    # network/web/exploit/mitre). They must sit next to the security script
-    # so it can source them at runtime.
-    install_lib_modules
-
-    # Make executable
-    chmod +x security
-    chmod +x html_generator.py 2>/dev/null
-
-    # Install globally. report/ and lib/ are installed alongside the scripts in
-    # /usr/local/bin so they can be found from any working directory.
-    if sudo mv security /usr/local/bin/ && sudo mv html_generator.py /usr/local/bin/ 2>/dev/null; then
-        if [ -d report ]; then
-            sudo rm -rf /usr/local/bin/report 2>/dev/null
-            sudo cp -r report /usr/local/bin/report && rm -rf report
-        fi
-        if [ -d lib ]; then
-            sudo rm -rf /usr/local/bin/lib 2>/dev/null
-            sudo cp -r lib /usr/local/bin/lib && rm -rf lib
-        fi
-
+    [ -w "$dest" ] && sudo_cmd=""
+    # report/ and lib/ must sit next to the scripts.
+    if $sudo_cmd install -m 755 "$source_dir/security" "$source_dir/html_generator.py" "$dest/" \
+        && $sudo_cmd rm -rf "$dest/lib" "$dest/report" \
+        && $sudo_cmd cp -r "$source_dir/lib" "$source_dir/report" "$dest/" \
+        && $sudo_cmd chmod -R u=rwX,go=rX "$dest/lib" "$dest/report"; then
+        $sudo_cmd rm -rf "$dest/report/tests"
+        [ -n "$tmp" ] && rm -rf "$tmp"
         echo -e "${GREEN}[SUCCESS]${NC} Security Scanner installed successfully!"
         echo -e "${WHITE}You can now run:${NC} ${CYAN}security${NC}"
     else
+        [ -n "$tmp" ] && rm -rf "$tmp"
         echo -e "${RED}[ERROR]${NC} Installation failed"
         exit 1
-    fi
-}
-
-# Fetch the lib/ bash modules. Prefer a local copy; otherwise download them.
-install_lib_modules() {
-    if [ -d lib ] && [ -f lib/scan.sh ]; then
-        echo -e "${GREEN}[OK]${NC} lib/ modules present locally"
-        return 0
-    fi
-    echo -e "${CYAN}[INFO]${NC} Downloading lib/ modules..."
-    local base="https://raw.githubusercontent.com/mpgamer75/security-scanner/main/lib"
-    mkdir -p lib
-    local ok=true
-    for f in ui config targeting evasion scan parallel osint network web exploit mitre; do
-        if ! curl -sSL "$base/$f.sh" -o "lib/$f.sh"; then ok=false; fi
-    done
-    if [ "$ok" = true ]; then
-        echo -e "${GREEN}[OK]${NC} lib/ modules downloaded"
-    else
-        echo -e "${YELLOW}[WARNING]${NC} Some lib/ modules failed to download; scanner will use degraded defaults"
-    fi
-}
-
-# Fetch the report/ package. Prefer a local copy (manual install / git clone);
-# otherwise download the individual modules from the repository.
-install_report_package() {
-    if [ -d report ] && [ -f report/render.py ]; then
-        echo -e "${GREEN}[OK]${NC} Report package present locally"
-        return 0
-    fi
-
-    echo -e "${CYAN}[INFO]${NC} Downloading report package..."
-    local base="https://raw.githubusercontent.com/mpgamer75/security-scanner/main/report"
-    local files=(
-        "__init__.py" "models.py" "severity.py" "collect.py" "render.py" "mitre.py"
-        "parsers/__init__.py" "parsers/nmap.py" "parsers/nuclei.py"
-        "parsers/nikto.py" "parsers/osint.py"
-        "templates/styles.css" "templates/app.js"
-    )
-    mkdir -p report/parsers report/templates
-    local ok=true
-    for f in "${files[@]}"; do
-        if ! curl -sSL "$base/$f" -o "report/$f"; then
-            ok=false
-        fi
-    done
-    if [ "$ok" = true ]; then
-        echo -e "${GREEN}[OK]${NC} Report package downloaded"
-    else
-        echo -e "${YELLOW}[WARNING]${NC} Some report modules failed to download; HTML reports may be degraded"
     fi
 }
 
@@ -607,7 +535,7 @@ configure_api_keys() {
     local keys=(SHODAN_API_KEY CENSYS_API_ID CENSYS_API_SECRET HUNTER_API_KEY VIRUSTOTAL_API_KEY SECURITYTRAILS_API_KEY)
     local name val tmp saved=0
     for name in "${keys[@]}"; do
-        read -rp "  $name (blank to skip): " val
+        read -rsp "  $name (input hidden, blank to skip): " val; echo
         if [ -n "$val" ]; then
             tmp="$(mktemp)"
             grep -v -E "^${name}=" "$cfg_file" 2>/dev/null > "$tmp" || true
@@ -665,7 +593,7 @@ main() {
     echo -e "${WHITE}Usage:${NC}"
     echo -e "  ${CYAN}sudo security${NC}              # Start interactive scanner (recommended)"
     echo -e "  ${CYAN}security${NC}                   # Start without sudo (limited features)"
-    echo -e "  ${CYAN}security -t scanme.nmap.org${NC} # Non-interactive target"
+    echo -e "  ${CYAN}security -y --scope scope.txt -t HOST${NC}  # Unattended run"
     echo -e "  ${CYAN}security config list${NC}       # Review / add optional API keys"
     echo -e "  ${CYAN}security --help${NC}            # Show help information"
     echo
@@ -688,5 +616,7 @@ main() {
     echo
 }
 
-# Execute main function
-main "$@"
+# Run only when executed (allows sourcing for tests).
+if [ "${BASH_SOURCE[0]:-$0}" = "$0" ]; then
+    main "$@"
+fi

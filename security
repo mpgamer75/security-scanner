@@ -1,11 +1,12 @@
 #!/bin/bash
 set -euo pipefail
+umask 077   # results are confidential: owner-only by default
 
 # =============================================================================
-# Security Scanner v2.4.0 - Red Team Assessment Tool
+# Security Scanner v2.5.0 - Authorized security assessment
 # =============================================================================
-# Comprehensive penetration testing and red team operations toolkit
-# Features: OSINT, network recon, web app testing, exploitation preparation
+# OSINT, network recon, web testing and defensive guidance, restricted to the
+# scope of an engagement. Never runs exploits, brute-force or DoS checks.
 #
 # Performance: ~77% faster than v2.2.1 via parallelization and tuning
 # Anti-blocking: -Pn forced on all nmap scans
@@ -26,7 +27,7 @@ DIM='\033[2m'
 BOLD='\033[1m'
 NC='\033[0m'
 
-VERSION="2.4.0"
+VERSION="2.5.0"
 
 # Global state
 SCAN_INTERRUPTED=false
@@ -41,8 +42,13 @@ AGGRESSIVE_MODE=false
 EVASION_OVERRIDE=""   # --evasion none|low|med|high (empty = derive from mode)
 TARGET_TYPE=""        # ip|ipv6|cidr|hostname|url (set by profile_target)
 OUTPUT_OVERRIDE=""    # -o/--output DIR (empty = auto redteam_TIMESTAMP)
-PHASES=""             # -p/--phases csv (osint,network,web,exploit); empty = by menu/auto
+PHASES=""             # -p/--phases csv (osint,network,web,guidance); empty = by menu/auto
 RESUME_DIR=""         # --resume DIR (reuse an existing output dir; skip done steps)
+ALLOW_INTRUSIVE=false # --allow-intrusive (NSE/nuclei "intrusive" checks)
+DECOYS=""             # --decoys csv (addresses the operator controls)
+UPDATE_TEMPLATES=false # --update-templates (refresh nuclei before scanning)
+SIGN_AUDIT=false      # --sign (GPG-sign the audit log)
+DIFF_DIR=""           # --diff DIR (compare with a previous run)
 UI_NO_COLOR=0         # --no-color (also honors the NO_COLOR env var)
 # Exported: read by lib/ui.sh execute_scan to skip steps whose output already
 # exists. prepare_output sets it to 1 when --resume is used.
@@ -52,7 +58,7 @@ export UI_RESUME=0
 export MAX_PARALLEL=4  # bounded concurrency for independent scan steps
 
 # Timeouts - optimized for reliability and performance
-# Exported: used by sourced lib/ modules (osint.sh, network.sh, web.sh, exploit.sh)
+# Exported: used by sourced lib/ modules (osint.sh, network.sh, web.sh, guidance.sh)
 export TIMEOUT_VERY_SHORT=15
 export TIMEOUT_SHORT=30
 export TIMEOUT_MEDIUM=120
@@ -76,26 +82,36 @@ validate_ip() {
         return 0
     fi
     # CIDR notation (e.g., 192.168.1.0/24)
-    if [[ "$ip" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/[0-9]{1,2}$ ]]; then
-        return 0
+    if [[ "$ip" =~ ^([0-9.]+)/([0-9]{1,2})$ ]]; then
+        [ "${BASH_REMATCH[2]}" -le 32 ] && validate_ip "${BASH_REMATCH[1]}" && return 0
     fi
     return 1
 }
 
 validate_domain() {
     local domain="$1"
-    if [[ "$domain" =~ ^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$ ]]; then
+    if [[ "$domain" =~ ^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+([a-zA-Z]{2,}|xn--[a-zA-Z0-9-]+)$ ]]; then
         return 0
     fi
     return 1
 }
 
+# Scheme, host (name, IPv4 or [IPv6]), optional port, then RFC 3986 characters
+# only. Credentials (user@host) are refused: they disguise the real host.
 validate_url() {
-    local url="$1"
-    if [[ "$url" =~ ^https?://[a-zA-Z0-9]([a-zA-Z0-9\.\-])*[a-zA-Z0-9](:[0-9]+)?(/.*)?$ ]]; then
-        return 0
-    fi
-    return 1
+    local host='([a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?|\[[0-9a-fA-F:]+\])'
+    local rest="[]A-Za-z0-9._~:/?#@!&()*+,;=%[-]*"
+    [[ "$1" =~ ^https?://$host(:[0-9]{1,5})?([/?#]$rest)?$ ]]
+}
+
+# validate_output_dir <dir> : refuse anything we could damage. Under sudo the
+# directory is handed back to the calling user, so an existing one is never used.
+validate_output_dir() {
+    local dir="$1"
+    case "$dir" in ''|-*|*[[:cntrl:]]*) return 1 ;; esac
+    [ ! -L "$dir" ] || return 1
+    [ ! -e "$dir" ] && return 0
+    [ -d "$dir" ] && [ -z "$(ls -A "$dir")" ]
 }
 
 validate_target() {
@@ -149,62 +165,35 @@ json_escape() {
     printf '%s' "$str"
 }
 
-# Charge les modules lib/ (targeting, evasion, scan, parallel). Ils sont
-# installés à côté du script. Fallbacks minimalistes si lib/ est absent.
+# =============================================================================
+# Module loading — everything under lib/ is required. There is no degraded mode:
+# running without the scope or NSE-policy modules would be unsafe.
+# =============================================================================
 _SCRIPT_SRC="${BASH_SOURCE[0]:-$0}"
-_SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$_SCRIPT_SRC" 2>/dev/null || echo "$_SCRIPT_SRC")")" 2>/dev/null && pwd)"
-for _lib in ui config targeting evasion scan parallel; do
-    if [ -f "$_SCRIPT_DIR/lib/$_lib.sh" ]; then
-        # shellcheck disable=SC1090
-        source "$_SCRIPT_DIR/lib/$_lib.sh"
-    fi
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$_SCRIPT_SRC" 2>/dev/null || echo "$_SCRIPT_SRC")")" && pwd)"
+
+_source_module() {
+    local module="$1" path
+    local search_paths=(
+        "$SCRIPT_DIR/lib/$module"
+        "/usr/local/lib/security-scanner/$module"
+        "$HOME/.local/lib/security-scanner/$module"
+    )
+    for path in "${search_paths[@]}"; do
+        if [ -f "$path" ]; then
+            # shellcheck source=/dev/null
+            source "$path"
+            return 0
+        fi
+    done
+    echo -e "${RED}[ERROR]${NC} Module not found: $module (searched: ${search_paths[*]})" >&2
+    echo -e "${YELLOW}[FIX]${NC}  Run install.sh again or copy lib/ next to the security script" >&2
+    exit 1
+}
+
+for _lib in ui config targeting evasion scan parallel scope osint network web guidance; do
+    _source_module "$_lib.sh"
 done
-# UI fallbacks: if lib/ui.sh is absent, provide a minimal (unanimated) runner so
-# the scanner still works. Never crash over a missing UI module.
-if ! command -v execute_scan >/dev/null 2>&1; then
-    # Minimal fallback: no counters/parallel state (that lives in lib/ui.sh).
-    ui_init() { UI_TTY=0; [ -t 1 ] && UI_TTY=1; }
-    ui_cleanup() { :; }
-    ui_rule() { [ -n "${1:-}" ] && echo "== $1 =="; }
-    ui_phase_begin() { echo; ui_rule "${1:-}"; }
-    run_scan_group() { shift; run_parallel "${MAX_PARALLEL:-4}" "$@"; }
-    execute_scan() {
-        local name="$1" command="$2" timeout="$3" output="$4" critical="${5:-false}"
-        mkdir -p "$(dirname "$output")" 2>/dev/null || true
-        echo -e "${ORANGE}[SCAN]${NC} $name ${DIM}(timeout: ${timeout}s)${NC}"
-        timeout "$timeout" bash -c "$command" > "$output" 2>&1 || true
-        if [ -s "$output" ]; then echo -e "${GREEN}[DONE]${NC} $name"; return 0; fi
-        echo -e "${RED}[FAIL]${NC} $name (no data)"
-        [ "$critical" = true ] && return 1 || return 0
-    }
-fi
-# Config fallbacks if lib/config.sh is absent.
-if ! command -v get_key >/dev/null 2>&1; then
-    load_config() { :; }
-    get_key() { printf ''; }
-    config_cmd() { echo "config module unavailable (lib/config.sh missing)"; return 1; }
-fi
-# Fallbacks (degraded, but never crash) if the lib modules are missing.
-if ! command -v build_port_scan_args >/dev/null 2>&1; then
-    echo -e "${YELLOW}[WARN]${NC} lib/ modules not found next to script; using degraded defaults" >&2
-    is_root() { [ "$(id -u 2>/dev/null || echo 1000)" -eq 0 ]; }
-    nmap_scan_flag() { [ "${1:-0}" -eq 1 ] 2>/dev/null && echo "-sS" || echo "-sT"; }
-    nmap_base_flags() { echo "-Pn -n --open"; }
-    nmap_timing_flags() { case "$1" in quick|aggressive) echo "-T5";; stealth) echo "-T1";; *) echo "-T4";; esac; }
-    nmap_evasion_flags() { echo ""; }
-    mode_to_evasion() { echo none; }
-    waf_evasion_profile() { echo low; }
-    gobuster_evasion_flags() { echo ""; }
-    nuclei_evasion_flags() { echo ""; }
-    host_discovery_flags() { echo ""; }
-    profile_target() { echo unknown; }
-    target_host() { echo "$1"; }
-    target_plan() { echo "osint network web"; }
-    build_port_scan_args() {
-        echo "$(nmap_scan_flag "$1") $(nmap_base_flags) $(nmap_timing_flags "$2") $4 $5" | tr -s ' '
-    }
-    run_parallel() { shift; local c; for c in "$@"; do eval "$c"; done; }
-fi
 
 # active_mode : normalize the boolean flags into a single mode name.
 active_mode() {
@@ -239,11 +228,11 @@ display_banner() {
 EOF
     echo -e "${NC}"
     echo -e "${BOLD}${DARK_RED}╔════════════════════════════════════════════════════════════════════════════╗${NC}"
-    echo -e "${BOLD}${DARK_RED}║${NC}        ${BRIGHT_RED}ADVANCED RED TEAM SECURITY ASSESSMENT TOOL v${VERSION}${NC}        ${BOLD}${DARK_RED}║${NC}"
+    echo -e "${BOLD}${DARK_RED}║${NC}        ${BRIGHT_RED}AUTHORIZED SECURITY ASSESSMENT TOOL v${VERSION}${NC}               ${BOLD}${DARK_RED}║${NC}"
     echo -e "${BOLD}${DARK_RED}╚════════════════════════════════════════════════════════════════════════════╝${NC}"
     echo
     echo -e "${ORANGE}Version:${NC} ${YELLOW}${VERSION}${NC} ${GRAY}|${NC} ${ORANGE}Author:${NC} ${WHITE}mpgamer75${NC} ${GRAY}|${NC} ${ORANGE}Status:${NC} ${GREEN}COMPLETE & OPTIMIZED${NC}"
-    echo -e "${DIM}${GRAY}Professional Penetration Testing & Red Team Operations${NC}"
+    echo -e "${DIM}${GRAY}Scoped reconnaissance and defensive guidance${NC}"
     echo
     echo -e "${YELLOW}=================================================================================${NC}"
     echo -e "${RED}[!] LEGAL DISCLAIMER [!]${NC}"
@@ -262,28 +251,39 @@ show_help() {
 USAGE:
     security [OPTIONS]
     security config {list | set NAME [VALUE] | get NAME | path}
+    security verify DIR          Check a run's audit trail and output files
+    security diff OLD NEW        Compare the findings of two runs
 
 OPTIONS:
     -h, --help          Show this help message
     -v, --version       Show version information
     -q, --quick         Quick scan mode (3x faster, reduced coverage)
-    -s, --stealth       Stealth mode (real IDS/IPS evasion: decoys, timing,
-                        fragmentation, source-port, capped rate)
+    -s, --stealth       Stealth mode (timing, fragmentation, source-port,
+                        capped rate)
     -a, --aggressive    Aggressive mode (full coverage, all ports)
     -t, --target VAL    Target: IP / CIDR / hostname / URL (skips the prompt)
     -u, --url VAL       Target URL for web testing
     -d, --domain VAL    Target domain for OSINT
     -o, --output DIR    Write results to DIR (default: redteam_TIMESTAMP)
-    -p, --phases LIST   Run only these phases (csv): osint,network,web,exploit
+    -p, --phases LIST   Run only these phases (csv): osint,network,web,guidance
+    --scope FILE        Authorized targets, exclusions, window and rate cap
+                        (see scope.txt.example). Required without a terminal
+    --engagement-id ID  Engagement reference, if not in the scope file
+    --allow-intrusive   Also run checks tagged "intrusive" (brute-force, DoS and
+                        exploit checks are never run)
+    --decoys LIST       nmap decoys (csv of IPv4 you control, plus ME)
+    --update-templates  Refresh nuclei templates before scanning
+    --diff DIR          Compare the results with a previous run
+    --sign              Sign the audit log with your GPG key
     --evasion LEVEL     Override evasion: none | low | med | high
     --max-parallel N    Max concurrent independent scan steps (default 4)
     --resume DIR        Reuse a previous output DIR; skip already-completed steps
     --no-color          Disable colored output (also honors the NO_COLOR env var)
-    -y, --yes           Non-interactive: run the full assessment without prompts
+    -y, --yes           Non-interactive full assessment (needs --scope)
 
 API KEYS (optional OSINT enrichment — Shodan, Censys, hunter.io, VirusTotal,
     SecurityTrails). Configure them any time; missing keys are skipped cleanly:
-        security config set SHODAN_API_KEY <key>
+        security config set SHODAN_API_KEY      (prompts, input hidden)
         security config list
 
 TARGET TYPES (auto-detected and adapted):
@@ -296,7 +296,6 @@ SCAN TYPES:
        - Certificate transparency (crt.sh)
        - Google dorking (automated queries)
        - Wayback Machine URLs
-       - Social media reconnaissance
        - Geolocation & IP information
 
     2. Network Reconnaissance & Enumeration
@@ -304,7 +303,7 @@ SCAN TYPES:
        - Service version detection
        - OS fingerprinting
        - Vulnerability detection (NSE scripts, Vulners, Vulscan)
-       - SMB enumeration (FIXED - robust with fallbacks)
+       - SMB enumeration (shares/users with --allow-intrusive)
        - SNMP enumeration
        - Banner grabbing
 
@@ -314,21 +313,20 @@ SCAN TYPES:
        - SSL/TLS analysis (comprehensive)
        - Directory enumeration (Gobuster, Dirb)
        - Vulnerability scanning (Nuclei, Nikto)
-       - XSS payload testing (automated)
 
-    4. Complete Red Team Assessment
+    4. Complete Assessment
        - Full OSINT + Network + Web workflow
-       - Attack surface analysis + exploit correlation (searchsploit)
        - Vulnerability indicators mapped to MITRE ATT&CK techniques
        - Defensive guidance per finding (detection + remediation)
-       - Exploitation GUIDANCE only (technique IDs, tools, references) —
-         no working exploits, brute-force, webshells, or persistence are run
+       - Guidance only: no exploits, brute-force, webshells or persistence
 
 FEATURES:
     - Adaptive targeting (IP / CIDR / hostname / URL / IPv6)
-    - Real IDS/IPS evasion in stealth mode; WAF-aware web scanning
+    - Scope enforcement, time window, rate cap and hash-chained audit trail
+    - Low-noise stealth mode; WAF-aware web scanning
     - Bounded parallelism for independent scan steps
-    - Offline, self-contained HTML report (+ JSON / Markdown / ATT&CK layer)
+    - Offline, self-contained HTML report (+ JSON / Markdown / SARIF /
+      DefectDojo / ATT&CK layer)
     - TTY-aware progress UI (NO_COLOR aware); graceful Ctrl+C handling
     - Resume interrupted runs (--resume); structured scanner.log
 
@@ -337,27 +335,51 @@ EXAMPLES:
     security -q -t scanme.nmap.org   # Quick recon of a host
     security -a -t 10.0.0.0/24       # Aggressive full scan of a subnet
     security -s -t example.com       # Stealth mode
-    security -p osint,web -d acme.io -u https://acme.io   # Only OSINT + web
-    security config set SHODAN_API_KEY <key>             # Enable Shodan enrichment
+    security -y --scope scope.txt -t 10.0.0.5            # Unattended
+    security -p osint,web -d acme.io -t acme.io -u https://acme.io   # OSINT + web
+    security config set SHODAN_API_KEY                   # Enable Shodan enrichment
 
 EOF
 }
 
+# kill_tree <pid> : terminate a process and its descendants, children first.
+# Scan tools run several levels below us; killing only the top one would leave
+# them sending traffic after Ctrl+C.
+kill_tree() {
+    local child
+    for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$child"; done
+    kill -TERM "$1" 2>/dev/null || true
+}
+
 handle_interrupt() {
+    # Seal the results whatever happens: a second Ctrl+C, or the reader of our
+    # output (security | tee log) having died from the same signal.
+    trap '' SIGINT SIGTERM SIGPIPE
+    set +e
     SCAN_INTERRUPTED=true
     command -v ui_cleanup >/dev/null 2>&1 && ui_cleanup
     echo -e "\n${ORANGE}[!]${NC} Scan interrupted by user..."
     
-    if [ -n "$CURRENT_SCAN" ]; then
-        echo -e "${CYAN}[INFO]${NC} Stopping: $CURRENT_SCAN"
-        jobs -p | xargs -r kill -9 2>/dev/null || true
-    fi
-    
+    local pid
+    for pid in $(jobs -p); do kill_tree "$pid"; done
+    [ -n "$OUTDIR" ] || exit 130
+
     echo -e "${YELLOW}[INFO]${NC} Generating partial report..."
-    generate_report 2>/dev/null || true
-    
+    generate_report 2>/dev/null
+    set +e   # generate_report turns errexit back on
+    finish_run
+
     echo -e "\n${CYAN}[INFO]${NC} Results saved in: ${WHITE}$OUTDIR${NC}"
     exit 130
+}
+
+# finish_run : seal the audit trail (nothing may write to OUTDIR afterwards) and
+# give the results back to the user who called sudo.
+finish_run() {
+    audit_finalize || echo -e "${YELLOW}[WARN]${NC} Audit trail could not be finalized"
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+        chown -R "$SUDO_USER:" "$OUTDIR"
+    fi
 }
 
 prepare_output() {
@@ -365,6 +387,9 @@ prepare_output() {
         # Resume: reuse an existing run directory and skip completed steps.
         if [ ! -d "$RESUME_DIR" ]; then
             echo -e "${RED}[ERROR]${NC} --resume dir not found: $RESUME_DIR"; exit 1
+        fi
+        if [ ! -f "$RESUME_DIR/reports/scanner.log" ]; then
+            echo -e "${RED}[ERROR]${NC} Not a scanner output directory: $RESUME_DIR"; exit 1
         fi
         OUTDIR="$RESUME_DIR"
         UI_RESUME=1
@@ -374,20 +399,27 @@ prepare_output() {
     else
         OUTDIR="redteam_$(date +'%Y%m%d_%H%M%S')"
     fi
-    mkdir -p "$OUTDIR"/{osint,network,web,exploit,reports}
-
-    # When running as root (sudo), make output accessible to the calling user
-    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
-        chown -R "$SUDO_USER:$SUDO_USER" "$OUTDIR"
-    fi
+    mkdir -p "$OUTDIR"/{osint,network,web,guidance,reports}
+    # Scan commands read it from the environment, from any working directory.
+    OUTDIR="$(cd "$OUTDIR" && pwd)"
+    export OUTDIR
 
     echo -e "${GREEN}[READY]${NC} Output directory: ${WHITE}$OUTDIR${NC}"
     init_logging
-}
 
-# NOTE: execute_scan() now lives in lib/ui.sh (TTY-aware, smooth spinner tied to
-# real completion, NO_COLOR support). A minimal fallback is defined above if the
-# module is missing.
+    # Keep the exact scope this run was authorized under.
+    local scope_copy="$OUTDIR/reports/scope.txt"
+    [ "$SCOPE_FILE" -ef "$scope_copy" ] || cp "$SCOPE_FILE" "$scope_copy"
+    [ -n "$SCOPE_TMP" ] && rm -f "$SCOPE_TMP"
+    SCOPE_FILE="$scope_copy"
+    python3 -c 'import json, sys
+json.dump(dict(zip(("engagement", "authorized_by"), sys.argv[1:])), sys.stdout)' \
+        "$ENGAGEMENT_ID" "$(_scope_py get "$SCOPE_FILE" authorized-by)" > "$OUTDIR/reports/engagement.json"
+    log_info "Engagement: $ENGAGEMENT_ID | scope sha256: $(sha256sum "$scope_copy" | cut -d' ' -f1)"
+    audit_event run_start "engagement=$ENGAGEMENT_ID" "target=$TARGET" "url=$URL" "domain=$DOMAIN" \
+        "mode=$(active_mode)" "intrusive=$ALLOW_INTRUSIVE" "user=$(id -un)" "host=$(hostname)" \
+        "version=$VERSION" "scope_sha256=$(sha256sum "$scope_copy" | cut -d' ' -f1)"
+}
 
 show_scan_menu() {
     echo -e "\n${BRIGHT_RED}╔════════════════════════════════════════════════════════════╗${NC}"
@@ -402,17 +434,16 @@ show_scan_menu() {
     echo -e "${ORANGE}[2]${NC} ${WHITE}Network Reconnaissance${NC}"
     echo -e "    ${GRAY}Active network scanning and service enumeration${NC}"
     echo -e "    ${DIM}- Port scanning (optimized with anti-blocking)${NC}"
-    echo -e "    ${DIM}- SMB/SNMP enumeration (FIXED and robust)${NC}"
+    echo -e "    ${DIM}- SMB/SNMP enumeration${NC}"
     echo
     echo -e "${ORANGE}[3]${NC} ${WHITE}Web Application Testing${NC}"
     echo -e "    ${GRAY}Web security assessment and vulnerability scanning${NC}"
-    echo -e "    ${DIM}- Directory enumeration, SQL injection, XSS${NC}"
+    echo -e "    ${DIM}- Directory enumeration, Nuclei, Nikto${NC}"
     echo -e "    ${DIM}- SSL/TLS analysis, WAF detection${NC}"
     echo
-    echo -e "${ORANGE}[4]${NC} ${WHITE}Complete Red Team Assessment${NC}"
-    echo -e "    ${GRAY}Full penetration testing workflow${NC}"
-    echo -e "    ${DIM}- All modules + exploitation preparation${NC}"
-    echo -e "    ${DIM}- Attack scripts, credentials, persistence${NC}"
+    echo -e "${ORANGE}[4]${NC} ${WHITE}Complete Assessment${NC}"
+    echo -e "    ${GRAY}Every phase, in order${NC}"
+    echo -e "    ${DIM}- OSINT, network, web, then defensive guidance${NC}"
     echo
     
     if [ "$QUICK_MODE" = true ] || [ "$STEALTH_MODE" = true ] || [ "$AGGRESSIVE_MODE" = true ]; then
@@ -425,39 +456,6 @@ show_scan_menu() {
         echo
     fi
 }
-
-# =============================================================================
-# Module Loading — Source scan functions from lib/
-# =============================================================================
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-_source_module() {
-    local module="$1"
-    local search_paths=(
-        "$SCRIPT_DIR/lib/$module"
-        "/usr/local/lib/security-scanner/$module"
-        "$HOME/.local/lib/security-scanner/$module"
-    )
-    for path in "${search_paths[@]}"; do
-        if [ -f "$path" ]; then
-            # shellcheck source=/dev/null
-            source "$path"
-            return 0
-        fi
-    done
-    echo -e "${RED}[ERROR]${NC} Module not found: $module"
-    echo -e "${YELLOW}[INFO]${NC}  Searched in:"
-    for path in "${search_paths[@]}"; do
-        echo -e "         - $path"
-    done
-    echo -e "${YELLOW}[FIX]${NC}  Run install.sh again or copy lib/ next to the security script"
-    exit 1
-}
-
-_source_module "osint.sh"
-_source_module "network.sh"
-_source_module "web.sh"
-_source_module "exploit.sh"
 
 generate_report() {
     local report="$OUTDIR/reports/summary_report.txt"
@@ -472,7 +470,7 @@ generate_report() {
     # Generate report with simple, robust formatting
     cat > "$report" << REPORT_HEADER_END
 ================================================================================
-                     RED TEAM ASSESSMENT REPORT
+                      SECURITY ASSESSMENT REPORT
 ================================================================================
 REPORT_HEADER_END
     
@@ -480,6 +478,7 @@ REPORT_HEADER_END
     {
         echo
         echo "--- TARGET INFORMATION ---"
+        echo "Engagement: $ENGAGEMENT_ID"
         echo "Target: $TARGET"
         [ -n "$URL" ] && echo "URL: $URL"
         [ -n "$DOMAIN" ] && echo "Domain: $DOMAIN"
@@ -638,10 +637,10 @@ REPORT_HEADER_END
         echo "  4. Deploy network segmentation"
         echo "  5. Enable comprehensive logging"
         echo ""
-        echo "Red Team Next Steps (authorized ROE only):"
-        echo "  1. Review the MITRE guidance + defensive indicators in exploit/"
+        echo "Next Steps:"
+        echo "  1. Review the MITRE guidance + defensive indicators in guidance/"
         echo "  2. Validate high/critical findings manually before acting"
-        echo "  3. Correlate CVEs with searchsploit / vendor advisories"
+        echo "  3. Correlate CVEs with vendor advisories"
         echo "  4. Load navigator.json in the ATT&CK Navigator for coverage"
         echo "  5. Re-test after remediation to confirm closure"
         echo ""
@@ -649,7 +648,7 @@ REPORT_HEADER_END
         echo "--- OUTPUT FILES ---"
         echo "Location: $OUTDIR"
         echo "Reports: $OUTDIR/reports/"
-        echo "Exploits: $OUTDIR/exploit/"
+        echo "Guidance: $OUTDIR/guidance/"
         echo ""
         echo "Generated files:"
         file_count=$(find "$OUTDIR" -name "*.txt" -type f 2>/dev/null | wc -l)
@@ -775,11 +774,9 @@ generate_html_report() {
 
     # Try to locate html_generator.py in multiple locations
     local search_paths=(
-        "$(dirname "$0")/html_generator.py"
+        "$SCRIPT_DIR/html_generator.py"
         "/usr/local/bin/html_generator.py"
         "$HOME/.local/bin/html_generator.py"
-        "./html_generator.py"
-        "$(pwd)/html_generator.py"
     )
 
     for path in "${search_paths[@]}"; do
@@ -825,7 +822,7 @@ generate_html_report() {
     fi
 }
 # run_selected_phases <csv> — run an explicit, comma-separated phase list
-# (osint,network,web,exploit) instead of the interactive menu.
+# (osint,network,web,guidance) instead of the interactive menu.
 run_selected_phases() {
     local csv="$1" p norm
     IFS=',' read -ra _phase_list <<< "$csv"
@@ -837,48 +834,76 @@ run_selected_phases() {
             network|net)        run_network_scans "$TARGET" ;;
             web)
                 if [ -z "$URL" ]; then URL="$(detect_web_services "$TARGET")"; fi
-                [ -n "$URL" ] && run_web_scans "$URL" ;;
-            exploit|guidance)   run_exploitation_prep "$TARGET" ;;
+                if [ -n "$URL" ]; then run_web_scans "$URL"; fi ;;
+            guidance|exploit)   run_guidance "$TARGET" ;;   # "exploit": pre-2.5 name
             "")                 ;;
-            *) echo -e "${YELLOW}[WARN]${NC} Unknown phase '$p' (use osint,network,web,exploit)" ;;
+            *) echo -e "${YELLOW}[WARN]${NC} Unknown phase '$p' (use osint,network,web,guidance)" ;;
         esac
     done
 }
 
+# need_value <option> <args left> : an option's value must be there.
+need_value() {
+    [ "$2" -ge 2 ] || { echo "Option $1 needs a value" >&2; exit 1; }
+}
+
+# compare_runs <old> <new> [out.md]
+compare_runs() {
+    python3 "$SCRIPT_DIR/html_generator.py" --diff "$@"
+}
+
 main() {
-    local AUTO_MODE=false
+    local AUTO_MODE=false NON_INTERACTIVE=0
 
     # `security config ...` — manage API keys and exit before anything else.
     if [ "${1:-}" = "config" ]; then
         shift
-        ui_init $([ "$UI_NO_COLOR" = 1 ] && echo --no-color)
+        ui_init
         config_cmd "$@"
         exit $?
     fi
 
+    case "${1:-}" in
+        verify) [ $# -eq 2 ] || { echo "usage: security verify DIR" >&2; exit 1; }
+                audit_verify "$2"; exit $? ;;
+        diff)   [ $# -eq 3 ] || { echo "usage: security diff OLD NEW" >&2; exit 1; }
+                compare_runs "$2" "$3"; exit $? ;;
+    esac
+
     while [[ $# -gt 0 ]]; do
+        case $1 in
+            -t|--target|-u|--url|-d|--domain|-o|--output|-p|--phases|--evasion|--max-parallel|--resume|--scope|--engagement-id|--decoys|--diff)
+                need_value "$1" $# ;;
+        esac
         case $1 in
             -h|--help) show_help; exit 0 ;;
             -v|--version) echo "Security Scanner v$VERSION"; exit 0 ;;
             -q|--quick) QUICK_MODE=true; AUTO_MODE=true; shift ;;
             -s|--stealth) STEALTH_MODE=true; AUTO_MODE=true; shift ;;
             -a|--aggressive) AGGRESSIVE_MODE=true; AUTO_MODE=true; shift ;;
-            -t|--target) TARGET="${2:-}"; shift 2 ;;
-            -u|--url) URL="${2:-}"; shift 2 ;;
-            -d|--domain) DOMAIN="${2:-}"; shift 2 ;;
-            -o|--output) OUTPUT_OVERRIDE="${2:-}"; shift 2 ;;
-            -p|--phases) PHASES="${2:-}"; shift 2 ;;
-            --evasion) EVASION_OVERRIDE="${2:-}"; shift 2 ;;
-            --max-parallel) MAX_PARALLEL="${2:-4}"; shift 2 ;;
-            --resume) RESUME_DIR="${2:-}"; shift 2 ;;
+            -t|--target) TARGET="$2"; shift 2 ;;
+            -u|--url) URL="$2"; shift 2 ;;
+            -d|--domain) DOMAIN="$2"; shift 2 ;;
+            -o|--output) OUTPUT_OVERRIDE="$2"; shift 2 ;;
+            -p|--phases) PHASES="$2"; shift 2 ;;
+            --evasion) EVASION_OVERRIDE="$2"; shift 2 ;;
+            --max-parallel) MAX_PARALLEL="$2"; shift 2 ;;
+            --resume) RESUME_DIR="$2"; shift 2 ;;
             --no-color) UI_NO_COLOR=1; shift ;;
-            -y|--yes) AUTO_MODE=true; shift ;;
+            --scope) SCOPE_FILE="$2"; shift 2 ;;
+            --engagement-id) ENGAGEMENT_ID="$2"; shift 2 ;;
+            --allow-intrusive) ALLOW_INTRUSIVE=true; shift ;;
+            --decoys) DECOYS="$2"; shift 2 ;;
+            --update-templates) UPDATE_TEMPLATES=true; shift ;;
+            --diff) DIFF_DIR="$2"; shift 2 ;;
+            --sign) SIGN_AUDIT=true; shift ;;
+            -y|--yes) AUTO_MODE=true; NON_INTERACTIVE=1; shift ;;
             *) echo "Unknown option: $1"; exit 1 ;;
         esac
     done
 
     # Initialize the terminal UI (TTY/NO_COLOR aware) and load API keys.
-    ui_init $([ "$UI_NO_COLOR" = 1 ] && echo --no-color)
+    ui_init
     trap 'ui_cleanup' EXIT
     load_config
 
@@ -888,47 +913,67 @@ main() {
         *) echo "Invalid --evasion '$EVASION_OVERRIDE' (use none|low|med|high)"; exit 1 ;;
     esac
 
+    if ! [[ "$MAX_PARALLEL" =~ ^[1-9][0-9]?$ ]] || [ "$MAX_PARALLEL" -gt 32 ]; then
+        echo "Invalid --max-parallel '$MAX_PARALLEL' (1-32)"; exit 1
+    fi
+    if [ -n "$DECOYS" ] && ! validate_decoys "$DECOYS"; then
+        echo "Invalid --decoys '$DECOYS' (csv of IPv4 addresses you control, plus ME)"; exit 1
+    fi
+    if [ -n "$OUTPUT_OVERRIDE" ] && ! validate_output_dir "$OUTPUT_OVERRIDE"; then
+        echo "Invalid --output '$OUTPUT_OVERRIDE' (must be new or empty; use --resume to continue a run)"; exit 1
+    fi
+    if [ -n "$DIFF_DIR" ] && [ ! -f "$DIFF_DIR/reports/findings.json" ]; then
+        echo "Invalid --diff '$DIFF_DIR' (no reports/findings.json there)"; exit 1
+    fi
+    if [ "$SIGN_AUDIT" = true ] && ! command -v gpg >/dev/null 2>&1; then
+        echo "--sign needs gpg"; exit 1
+    fi
+
     trap 'handle_interrupt' SIGINT SIGTERM
 
     display_banner
     
     if [ -z "$TARGET" ]; then
         echo -e "${ORANGE}Target Configuration:${NC}"
-        read -rp "$(echo -e ${WHITE}Target \(IP/CIDR/host/URL\):${NC} )" TARGET
+        read -rp "Target (IP/CIDR/host/URL): " TARGET
     fi
     [ -z "$TARGET" ] && { echo -e "${RED}[ERROR]${NC} Target required"; exit 1; }
 
     if [ -z "$URL" ] && [ "$AUTO_MODE" != true ]; then
-        read -rp "$(echo -e ${WHITE}URL \(optional\):${NC} )" URL
+        read -rp "URL (optional): " URL
     fi
-    if [ -n "$URL" ] && ! echo "$URL" | grep -qE '^https?://'; then
+    if [ -n "$URL" ] && [[ ! "$URL" =~ ^https?:// ]]; then
         URL="http://$URL"
     fi
     if [ -n "$URL" ] && ! validate_url "$URL"; then
-        echo -e "${YELLOW}[WARN]${NC} URL format looks unusual: '$URL'"
+        echo -e "${RED}[ERROR]${NC} Invalid URL: '$URL'"; exit 1
     fi
     if [ -z "$DOMAIN" ] && [ "$AUTO_MODE" != true ]; then
-        read -rp "$(echo -e ${WHITE}Domain \(optional\):${NC} )" DOMAIN
+        read -rp "Domain (optional): " DOMAIN
     fi
     if [ -n "$DOMAIN" ] && ! validate_domain "$DOMAIN"; then
-        echo -e "${YELLOW}[WARN]${NC} Domain format looks unusual: '$DOMAIN'"
+        echo -e "${RED}[ERROR]${NC} Invalid domain: '$DOMAIN'"; exit 1
     fi
 
-    # Profil de la cible : classifie et adapte la stratégie (IP/CIDR/host/URL)
+    # Classify the target and adapt to it (IP / CIDR / host / URL).
     TARGET_TYPE="$(profile_target "$TARGET")"
-    if [ "$TARGET_TYPE" = "unknown" ]; then
-        echo -e "${RED}[ERROR]${NC} Unrecognized target format: $TARGET"
-        exit 1
-    fi
-    # Si la cible est une URL, en déduire URL/DOMAIN et scanner l'hôte extrait
     if [ "$TARGET_TYPE" = "url" ]; then
+        if ! validate_url "$TARGET"; then
+            echo -e "${RED}[ERROR]${NC} Invalid URL: '$TARGET'"; exit 1
+        fi
         [ -z "$URL" ] && URL="$TARGET"
-        [ -z "$DOMAIN" ] && DOMAIN="$(target_host "$TARGET")"
         TARGET="$(target_host "$TARGET")"
         TARGET_TYPE="$(profile_target "$TARGET")"
     fi
+    if [ "$TARGET_TYPE" = "unknown" ]; then
+        echo -e "${RED}[ERROR]${NC} Unrecognized target format: '$TARGET'"
+        exit 1
+    fi
 
-    [ -n "$URL" ] && [ -z "$DOMAIN" ] && DOMAIN=$(echo "$URL" | sed -E 's|https?://([^/]+).*|\1|' | sed 's|:.*||')
+    # Domain OSINT makes sense for a real domain only, not an IP or bare label.
+    local url_host=""
+    [ -n "$URL" ] && url_host="$(target_host "$URL")"
+    if [ -z "$DOMAIN" ] && validate_domain "$url_host"; then DOMAIN="$url_host"; fi
     echo -e "${CYAN}[TARGET]${NC} ${WHITE}$TARGET${NC} ${GRAY}(type: ${TARGET_TYPE})${NC}"
 
     # Explicit --phases wins; otherwise an automatic mode (-q/-s/-a/-y) runs the
@@ -938,13 +983,21 @@ main() {
         echo -e "${GREEN}[PHASES]${NC} Running selected phases: ${WHITE}$PHASES${NC}"
     elif [ "$AUTO_MODE" = true ]; then
         CHOICE=4
-        echo -e "${GREEN}[AUTO]${NC} Automatic mode: Full Red Team assessment selected"
+        echo -e "${GREEN}[AUTO]${NC} Automatic mode: full assessment selected"
     else
         show_scan_menu
-        read -rp "$(echo -e ${ORANGE}Select [1-4]:${NC} )" CHOICE
+        read -rp "Select [1-4]: " CHOICE
     fi
     
+    scope_authorize "$TARGET" "$url_host" "$DOMAIN" "$NON_INTERACTIVE" || exit 1
+    echo -e "${GREEN}[AUTHORIZED]${NC} Engagement ${WHITE}$ENGAGEMENT_ID${NC}${SCOPE_WINDOW:+ | window $SCOPE_WINDOW}${SCOPE_MAX_RATE:+ | max rate $SCOPE_MAX_RATE/s}"
+
     prepare_output
+
+    if [ "$UPDATE_TEMPLATES" = true ] && command -v nuclei >/dev/null 2>&1; then
+        echo -e "${CYAN}[INFO]${NC} Updating Nuclei templates..."
+        nuclei -update-templates -silent >/dev/null 2>&1 || echo -e "${YELLOW}[WARN]${NC} Template update failed"
+    fi
 
     echo
     ui_rule "ASSESSMENT STARTED"
@@ -961,7 +1014,7 @@ main() {
                 echo -e "${YELLOW}[INFO]${NC} No URL provided, attempting auto-detection..."
                 URL=$(detect_web_services "$TARGET")
             fi
-            run_web_scans "$URL"
+            if [ -n "$URL" ]; then run_web_scans "$URL"; fi
             ;;
         4)
             # Full assessment
@@ -974,10 +1027,10 @@ main() {
                     echo -e "${YELLOW}[INFO]${NC} No URL provided, attempting auto-detection..."
                     URL=$(detect_web_services "$TARGET")
                 fi
-                [ -n "$URL" ] && run_web_scans "$URL"
+                if [ -n "$URL" ]; then run_web_scans "$URL"; fi
             fi
 
-            [ "$SCAN_INTERRUPTED" = false ] && run_exploitation_prep "$TARGET"
+            [ "$SCAN_INTERRUPTED" = false ] && run_guidance "$TARGET"
             ;;
         *) echo -e "${RED}[ERROR]${NC} Invalid choice"; exit 1 ;;
     esac
@@ -985,6 +1038,10 @@ main() {
     [ "$SCAN_INTERRUPTED" = true ] && exit 130
     
     generate_report
+    if [ -n "$DIFF_DIR" ]; then
+        compare_runs "$DIFF_DIR" "$OUTDIR" "$OUTDIR/reports/diff.md" || true
+    fi
+    finish_run
 
     echo
     ui_rule "ASSESSMENT COMPLETE"
@@ -995,7 +1052,9 @@ main() {
     [ -f "$OUTDIR/reports/assessment.json" ] && echo -e "${ORANGE}JSON:${NC}      ${WHITE}$OUTDIR/reports/assessment.json${NC}"
     [ -f "$OUTDIR/reports/findings.json" ] && echo -e "${ORANGE}Findings:${NC}  ${WHITE}$OUTDIR/reports/findings.json${NC}"
     [ -f "$OUTDIR/reports/navigator.json" ] && echo -e "${ORANGE}ATT&CK:${NC}    ${WHITE}$OUTDIR/reports/navigator.json${NC} ${DIM}(load in ATT&CK Navigator)${NC}"
-    [ -d "$OUTDIR/exploit" ] && echo -e "${ORANGE}Guidance:${NC}  ${WHITE}$OUTDIR/exploit/${NC} ${DIM}(defensive indicators + MITRE mapping)${NC}"
+    echo -e "${ORANGE}Exports:${NC}   ${WHITE}$OUTDIR/reports/${NC} ${DIM}(findings.sarif, defectdojo.json)${NC}"
+    echo -e "${ORANGE}Audit:${NC}     ${WHITE}$OUTDIR/reports/audit.jsonl${NC} ${DIM}(check with: security verify DIR)${NC}"
+    [ -d "$OUTDIR/guidance" ] && echo -e "${ORANGE}Guidance:${NC}  ${WHITE}$OUTDIR/guidance/${NC} ${DIM}(defensive indicators + MITRE mapping)${NC}"
     echo
     echo -e "${YELLOW}Use responsibly - Authorized testing only${NC}"
     echo

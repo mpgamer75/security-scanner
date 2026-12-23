@@ -44,3 +44,7 @@ Thumbs.db
 *.tmp
 *.bak
 .cache/
+
+# Engagement scope and Docker output
+scope.txt
+output/

@@ -1,4 +1,4 @@
-#!/bin/bash
+# shellcheck shell=bash
 # ===================================================================
 # Security Scanner - Vulnerability Indicators & MITRE Guidance Module
 # ===================================================================
@@ -8,30 +8,32 @@
 # Requires: execute_scan(), OUTDIR, color variables from main script.
 # ===================================================================
 
-run_exploitation_prep() {
-    local target="$1"
+run_guidance() {
+    export SCAN_TARGET="$1"
 
     ui_phase_begin "VULNERABILITY INDICATORS & MITRE GUIDANCE" 6
 
     # CVE & Service Vulnerability Assessment
     execute_scan "CVE & Vulnerability Assessment" \
-        "cat > $OUTDIR/exploit/vulnerability_assessment.txt << 'VULN_END'
+        "cat << 'VULN_END'
 === VULNERABILITY ASSESSMENT REPORT ===
 Generated: $(date '+%Y-%m-%d %H:%M:%S')
-Target: $target
+VULN_END
+echo \"Target: \$SCAN_TARGET\"
+cat << 'VULN_END'
 Note: This report identifies potential vulnerabilities for defensive review and patching.
 
 --- Detected Services with Known Vulnerabilities ---
 VULN_END
 
-if [ -f '$OUTDIR/network/nmap_vulns.txt' ]; then
-    echo '[Matching against known CVE database]' >> $OUTDIR/exploit/vulnerability_assessment.txt
-    grep -i 'CVE-' '$OUTDIR/network/nmap_vulns.txt' 2>/dev/null | sort -u >> $OUTDIR/exploit/vulnerability_assessment.txt || echo 'No CVEs detected' >> $OUTDIR/exploit/vulnerability_assessment.txt
+if [ -f \"\$OUTDIR/network/nmap_vulns.txt\" ]; then
+    echo '[Matching against known CVE database]'
+    grep -i 'CVE-' \"\$OUTDIR/network/nmap_vulns.txt\" 2>/dev/null | sort -u | grep . || echo 'No CVEs detected'
 else
-    echo 'No vulnerability scan results found' >> $OUTDIR/exploit/vulnerability_assessment.txt
+    echo 'No vulnerability scan results found'
 fi
 
-cat >> $OUTDIR/exploit/vulnerability_assessment.txt << 'VULN2_END'
+cat << 'VULN2_END'
 
 --- Recommended Remediation Actions ---
 1. Review detected CVEs on https://cve.mitre.org
@@ -42,14 +44,12 @@ cat >> $OUTDIR/exploit/vulnerability_assessment.txt << 'VULN2_END'
 --- Assessment Notes ---
 This tool identifies potential exposure points. All patching and remediation
 decisions should be made by authorized personnel following organizational policy.
-VULN2_END
-
-cat $OUTDIR/exploit/vulnerability_assessment.txt" \
-            $TIMEOUT_SHORT "$OUTDIR/exploit/vulnerability_assessment.txt"
+VULN2_END" \
+            "$TIMEOUT_SHORT" "$OUTDIR/guidance/vulnerability_assessment.txt"
 
     # MITRE ATT&CK Mapping for Detected Services
     execute_scan "MITRE ATT&CK Initial Access Assessment" \
-        "cat > $OUTDIR/exploit/mitre_initial_access.txt << 'MITRE_END'
+        "cat << 'MITRE_END'
 === MITRE ATT&CK: INITIAL ACCESS INDICATORS ===
 Technique Framework: MITRE ATT&CK v14+
 
@@ -116,14 +116,12 @@ To verify these indicators within your environment:
 4. Review authentication logs for anomalies
 5. Use vulnerability scanners (Nessus, OpenVAS) for detailed assessment
 
-MITRE_END
-
-cat $OUTDIR/exploit/mitre_initial_access.txt" \
-            $TIMEOUT_SHORT "$OUTDIR/exploit/mitre_initial_access.txt"
+MITRE_END" \
+            "$TIMEOUT_SHORT" "$OUTDIR/guidance/mitre_initial_access.txt"
 
     # Weak Authentication Indicators
     execute_scan "Weak Authentication Indicators" \
-        "cat > $OUTDIR/exploit/auth_weaknesses.txt << 'AUTH_END'
+        "cat << 'AUTH_END'
 === WEAK AUTHENTICATION INDICATORS ===
 
 This section identifies authentication weaknesses that should be remediated.
@@ -177,14 +175,12 @@ This section identifies authentication weaknesses that should be remediated.
      - certbot for automated SSL/TLS certificates
      - OpenSSH for encrypted shell access
 
-AUTH_END
-
-cat $OUTDIR/exploit/auth_weaknesses.txt" \
-            $TIMEOUT_SHORT "$OUTDIR/exploit/auth_weaknesses.txt"
+AUTH_END" \
+            "$TIMEOUT_SHORT" "$OUTDIR/guidance/auth_weaknesses.txt"
 
     # Persistence Vectors Assessment (Defensive)
     execute_scan "Persistence Detection Indicators" \
-        "cat > $OUTDIR/exploit/persistence_indicators.txt << 'PERSIST_END'
+        "cat << 'PERSIST_END'
 === PERSISTENCE DETECTION INDICATORS ===
 MITRE Framework: T1098, T1547, T1037, T1136, T1547.004, T1547.014
 
@@ -249,14 +245,12 @@ Defensive Tools:
   - OSSEC for file integrity checking
   - SSH key management solutions
 
-PERSIST_END
-
-cat $OUTDIR/exploit/persistence_indicators.txt" \
-            $TIMEOUT_SHORT "$OUTDIR/exploit/persistence_indicators.txt"
+PERSIST_END" \
+            "$TIMEOUT_SHORT" "$OUTDIR/guidance/persistence_indicators.txt"
 
     # Privilege Escalation Indicators
     execute_scan "Privilege Escalation Indicators" \
-        "cat > $OUTDIR/exploit/privesc_indicators.txt << 'PRIVESC_END'
+        "cat << 'PRIVESC_END'
 === PRIVILEGE ESCALATION DETECTION INDICATORS ===
 MITRE Framework: T1548, T1134, T1176, T1136, T1547
 
@@ -313,14 +307,12 @@ Remediation Priorities:
 4. Implement proper file permissions
 5. Deploy Host-Based Intrusion Detection (AIDE, Ossec)
 
-PRIVESC_END
-
-cat $OUTDIR/exploit/privesc_indicators.txt" \
-            $TIMEOUT_SHORT "$OUTDIR/exploit/privesc_indicators.txt"
+PRIVESC_END" \
+            "$TIMEOUT_SHORT" "$OUTDIR/guidance/privesc_indicators.txt"
 
     # Lateral Movement & Data Exfiltration Indicators
     execute_scan "Lateral Movement & Exfiltration Indicators" \
-        "cat > $OUTDIR/exploit/lateral_movement_indicators.txt << 'LATERAL_END'
+        "cat << 'LATERAL_END'
 === LATERAL MOVEMENT & DATA EXFILTRATION INDICATORS ===
 MITRE Framework: T1570, T1570, T1020, T1048
 
@@ -382,10 +374,8 @@ Response Actions:
 4. Force password resets for affected accounts
 5. Review backup/disaster recovery status
 
-LATERAL_END
-
-cat $OUTDIR/exploit/lateral_movement_indicators.txt" \
-            $TIMEOUT_SHORT "$OUTDIR/exploit/lateral_movement_indicators.txt"
+LATERAL_END" \
+            "$TIMEOUT_SHORT" "$OUTDIR/guidance/lateral_movement_indicators.txt"
 
     echo -e "${GREEN}[COMPLETE]${NC} Vulnerability assessment and MITRE guidance generated"
 }
