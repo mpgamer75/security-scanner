@@ -165,7 +165,7 @@ class Assessment:
     url: Optional[str] = None
     domain: Optional[str] = None
     scan_mode: str = "Standard"
-    version: str = "2.5.0"
+    version: str = "2.5.1"
     engagement: Optional[str] = None
     authorized_by: Optional[str] = None
     # Steps that did not complete: {"name": ..., "status": ...}

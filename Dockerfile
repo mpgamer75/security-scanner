@@ -1,9 +1,9 @@
 # Go tools are built from pinned versions; a failed build fails the image.
-FROM golang:1.24-bookworm@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac AS gotools
+FROM golang:1.26-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS gotools
 RUN apt-get update && apt-get install -y --no-install-recommends libpcap-dev \
     && rm -rf /var/lib/apt/lists/*
-RUN go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.6.6 \
-    && go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.2.4 \
+RUN go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.17.0 \
+    && go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.11.1 \
     && go install github.com/tomnomnom/assetfinder@v0.1.1
 
 # The base image is pinned, but Kali is a rolling release: apt packages below
@@ -12,7 +12,7 @@ FROM kalilinux/kali-rolling:latest@sha256:cfd1eff8ffa42665ba7f0d3aa34669f9d9e76c
 
 LABEL maintainer="mpgamer75" \
       description="Security Scanner - authorized security assessment" \
-      version="2.5.0"
+      version="2.5.1"
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -42,8 +42,8 @@ ENV NMAP_PRIVILEGED=1
 USER scanner
 # Nuclei finds nothing without templates. Fetch a pinned archive: its own updater
 # reports success even when the download fails.
-RUN curl -fsSL -o /tmp/templates.tgz https://codeload.github.com/projectdiscovery/nuclei-templates/tar.gz/refs/tags/v10.0.0 \
-    && echo "35f74f481a31d3abd8772997df0c56082fa3b25da082f9490e996601bed4f741  /tmp/templates.tgz" | sha256sum --check \
+RUN curl -fsSL -o /tmp/templates.tgz https://codeload.github.com/projectdiscovery/nuclei-templates/tar.gz/refs/tags/v10.5.4 \
+    && echo "403b5f3f23386ff59f044f374206125f75d8f777af844c53af12e498a8dc88e2  /tmp/templates.tgz" | sha256sum --check \
     && mkdir "$HOME/nuclei-templates" \
     && tar -xzf /tmp/templates.tgz -C "$HOME/nuclei-templates" --strip-components=1 \
     && rm /tmp/templates.tgz

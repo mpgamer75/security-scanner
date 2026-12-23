@@ -27,7 +27,8 @@ case "$name" in
     nmap) [ -n "${NMAP_FAIL:-}" ] && { echo "QUITTING!"; exit 1; }
           [ -n "${NMAP_SLEEP:-}" ] && exec -a nmap-e2e-sleep sleep "$NMAP_SLEEP"
           printf 'Nmap scan report for %s\nPORT STATE SERVICE\n80/tcp open http\n445/tcp open microsoft-ds\n' "${@: -1}" ;;
-    curl) case "$*" in *--config*) cat >> "$STDINS" ;; esac; echo '{}' ;;
+    curl) case "$*" in *--config*) cat >> "$STDINS" ;; esac
+          printf '{}'; case "$*" in *http_code*) printf '\n%s' "${API_CODE:-200}" ;; esac ;;
     wafw00f) echo "The site https://x is behind Cloudflare (Cloudflare Inc.) WAF." ;;
     nuclei) echo "[CVE-2021-44228] [http] [critical] https://10.0.0.5/" ;;
     subfinder) printf 'www.example.com\nvendor.other.net\n' ;;
@@ -50,7 +51,7 @@ S
 run() {
     : > "$CALLS"; : > "$STDINS"
     OUT="$(cd "$T" && HOME="$T/home" PATH="$T/bin:$PATH" SECURITY_SCANNER_CONFIG_DIR="$T/cfg" \
-        SHODAN_API_KEY="${KEY:-}" NO_COLOR=1 timeout 120 bash "$ROOT/security" "$@" </dev/null 2>&1)"
+        SHODAN_API_KEY="${KEY:-}" API_CODE="${API_CODE:-200}" NO_COLOR=1 timeout 120 bash "$ROOT/security" "$@" </dev/null 2>&1)"
     RC=$?
 }
 calls() { cat "$CALLS"; }
@@ -118,6 +119,12 @@ assert_not_contains "$(calls)" "S3cretKey" "API key is not in any argument list"
 assert_contains "$(cat "$STDINS")" "key=S3cretKey" "API key reaches curl on stdin"
 assert_eq "" "$(grep -rl S3cretKey "$T/keys")" "API key is written nowhere in the results"
 assert_not_contains "$(calls)" "http://" "OSINT lookups use HTTPS only"
+
+KEY=S3cretKey API_CODE=401 run -y --scope "$T/scope.txt" -t 10.0.0.5 -p osint -o "$T/badkey"
+assert_contains "$(cat "$T/badkey/reports/summary_report.txt")" "Shodan Host (API): failed" "a refused key is reported"
+assert_contains "$(cat "$T/badkey/osint/shodan_host.txt")" "API key refused" "... and explained"
+KEY=S3cretKey API_CODE=404 run -y --scope "$T/scope.txt" -t 10.0.0.5 -p osint -o "$T/nodata"
+assert_not_contains "$(cat "$T/nodata/reports/summary_report.txt")" "Shodan Host" "no data (404) is not a failure"
 
 # --- subdomains outside the scope are set apart -------------------------------
 run -y --scope "$T/scope.txt" -t 10.0.0.5 -d example.com -p osint -o "$T/subs"

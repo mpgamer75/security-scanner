@@ -1,12 +1,14 @@
 """Parse nikto's ``+``-prefixed output lines into findings.
 
-Nikto does not emit machine severities, so severity is a keyword heuristic.
-Pure banner/summary lines (Target, Server, timing, request counts) are skipped.
+Nikto rates nothing and verifies little: most lines are "this path answered".
+So an item is informational unless its text describes a weakness, nothing goes
+above medium except default credentials, and repeated hits of one check become
+one finding (a server that answers every path alike triggers dozens).
 """
 from __future__ import annotations
 
 import re
-from typing import List
+from typing import Dict, List
 
 from ..models import Finding, Severity
 from ..severity import extract_cves
@@ -16,6 +18,7 @@ _SKIP_PREFIXES = (
     "target ip",
     "target hostname",
     "target port",
+    "platform:",
     "start time",
     "end time",
     "server:",
@@ -25,48 +28,86 @@ _SKIP_PREFIXES = (
     "allowed http",
     "no cgi",
     "scan terminated",
-    "host(s) tested",
     "ssl certificate",
+    "error:",
+    "[fail]",
 )
-_SUMMARY_RE = re.compile(r"\d+\s+requests?:", re.IGNORECASE)
+_SUMMARY_RE = re.compile(r"\d+\s+(requests?:|items? checked|host\(s\) tested)", re.IGNORECASE)
+# "[001361] /cgi-bin/: message" (2.6), "OSVDB-3092: /admin/: message" (older)
+_ITEM_RE = re.compile(r"^(?:\[(\d+)\]|OSVDB-(\d+):)?\s*(?:(/\S*?):\s+)?(.+)$")
+_SEE_RE = re.compile(r"\s*See:\s+(\S+)\s*$")
+_MISSING_HEADER_RE = re.compile(
+    r"(?:security header missing: ([\w-]+)|\b(x-[\w-]+|[\w-]+-policy|strict-transport-security)"
+    r" header is not (?:present|set|defined))", re.IGNORECASE)
 
-# Keyword -> minimum severity, checked most-severe first.
-_SEVERITY_KEYWORDS = [
-    (Severity.CRITICAL, ("remote code", " rce", "command injection", "os-shell")),
-    (Severity.HIGH, ("sql injection", "sqli", "shell", "traversal", "lfi", "rfi",
-                      "default cred", "default account", "authentication bypass")),
-    (Severity.MEDIUM, ("xss", "cross site", "backup", "osvdb", "cve-",
-                       "outdated", "injection", "disclosure")),
-    (Severity.LOW, ("directory indexing", "default file", "index of",
-                    "config", "readme", "phpinfo", "header")),
+# First match wins; anything else is informational.
+_RULES = [
+    (Severity.INFO, re.compile(r"header is deprecated|uncommon header")),
+    (Severity.HIGH, re.compile(r"default (account|credential|password|login)|default user(name)?/password")),
+    (Severity.LOW, re.compile(r"\bheader\b|\bcookie\b|outdated|directory indexing|\btrace\b|phpinfo|"
+                              r"server-status|debug|http method")),
+    (Severity.MEDIUM, re.compile(r"\bxss\b|cross.site|injection|traversal|file inclusion|\brce\b|"
+                                 r"remote (code|command|file)|command execution|overflow|arbitrary|"
+                                 r"(authentication|authorization) bypass")),
+    (Severity.MEDIUM, re.compile(r"credentials|private key|\.env\b|/\.git/|\.htpasswd|\bbackup\b|"
+                                 r"\.sql\b|database (dump|file)")),
+    (Severity.LOW, re.compile(r"\badmin|login page|default file|readme|config")),
 ]
 
 
-def _severity_for(line: str) -> Severity:
-    lower = line.lower()
-    for sev, keywords in _SEVERITY_KEYWORDS:
-        if any(k in lower for k in keywords):
-            return sev
-    return Severity.INFO
+def _severity_for(text: str) -> Severity:
+    lower = text.lower()
+    return next((sev for sev, rule in _RULES if rule.search(lower)), Severity.INFO)
 
 
 def parse(text: str) -> List[Finding]:
-    findings: List[Finding] = []
+    groups: Dict[tuple, Dict] = {}
     for raw in text.splitlines():
         line = raw.strip()
         if not line.startswith("+ "):
             continue
         body = line[2:].strip()
-        low = body.lower()
-        if low.startswith(_SKIP_PREFIXES) or _SUMMARY_RE.search(body):
+        if body.lower().startswith(_SKIP_PREFIXES) or _SUMMARY_RE.search(body):
             continue
-        findings.append(
-            Finding(
-                title=body[:300],
-                severity=_severity_for(body),
-                cves=extract_cves(body),
-                source="nikto",
-                evidence=body[:2000],
-            )
-        )
-    return findings
+        new_id, old_id, path, message = _ITEM_RE.match(body).groups()
+        see = _SEE_RE.search(message)
+        message = _SEE_RE.sub("", message).strip()
+        header = _MISSING_HEADER_RE.search(message)
+        check = new_id or (old_id and "OSVDB-" + old_id)
+        key = ("headers",) if header else (check, message.lower())
+        group = groups.setdefault(key, {"check": check, "message": message, "paths": [],
+                                        "headers": [], "refs": [], "lines": []})
+        group["lines"].append(body)
+        if see and see.group(1) not in group["refs"]:
+            group["refs"].append(see.group(1))
+        if header:
+            name = (header.group(1) or header.group(2)).lower()
+            if name not in group["headers"]:
+                group["headers"].append(name)
+        elif path and path not in group["paths"]:
+            group["paths"].append(path)
+    return [_finding(group) for group in groups.values()]
+
+
+def _finding(group: Dict) -> Finding:
+    paths = group["paths"]
+    if group["headers"]:
+        title, severity = "Missing security headers: " + ", ".join(group["headers"]), Severity.LOW
+    else:
+        severity = _severity_for(" ".join(paths[:1] + [group["message"]]))
+        if len(paths) > 1:
+            title = "%s (%d paths, e.g. %s)" % (group["message"], len(paths), paths[0])
+        else:
+            title = "%s: %s" % (paths[0], group["message"]) if paths else group["message"]
+    evidence = "\n".join(group["lines"])
+    return Finding(
+        title=title[:300],
+        severity=severity,
+        # A CVE quoted by an informational item is background reading: listing
+        # it as the target's own would be wrong. It stays in the evidence.
+        cves=extract_cves(evidence) if severity >= Severity.MEDIUM else [],
+        references=group["refs"],
+        source="nikto",
+        template_id=None if group["headers"] else group["check"],
+        evidence=evidence[:2000],
+    )

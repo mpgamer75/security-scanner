@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077   # results are confidential: owner-only by default
 
 # =============================================================================
-# Security Scanner v2.5.0 - Authorized security assessment
+# Security Scanner v2.5.1 - Authorized security assessment
 # =============================================================================
 # OSINT, network recon, web testing and defensive guidance, restricted to the
 # scope of an engagement. Never runs exploits, brute-force or DoS checks.
@@ -27,7 +27,7 @@ DIM='\033[2m'
 BOLD='\033[1m'
 NC='\033[0m'
 
-VERSION="2.5.0"
+VERSION="2.5.1"
 
 # Global state
 SCAN_INTERRUPTED=false

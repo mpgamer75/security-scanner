@@ -3,13 +3,13 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-2.5.0-red?style=for-the-badge&logo=security&logoColor=white" alt="Version">
+  <img src="https://img.shields.io/badge/Version-2.5.1-red?style=for-the-badge&logo=security&logoColor=white" alt="Version">
   <img src="https://img.shields.io/badge/Platform-Linux-blue?style=for-the-badge&logo=linux&logoColor=white" alt="Platform">
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License">
   <img src="https://img.shields.io/badge/Docker-Ready-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker">
 </p>
 
-**Security Scanner v2.5.0** — a reconnaissance and assessment tool for **authorized**
+**Security Scanner v2.5.1** — a reconnaissance and assessment tool for **authorized**
 security testing. It runs an OSINT → Network → Web → Guidance workflow inside the scope of an
 engagement, and produces a self-contained offline HTML report plus machine-readable exports.
 
@@ -193,7 +193,8 @@ security config path          # print the config file path
 The file is parsed, never executed, and keys are handed to curl on stdin so they do not show
 up in the process list.
 
-Recognized keys: `SHODAN_API_KEY`, `CENSYS_API_ID`, `CENSYS_API_SECRET`, `HUNTER_API_KEY`,
+Recognized keys: `SHODAN_API_KEY`, `CENSYS_API_TOKEN` (personal access token),
+`CENSYS_ORG_ID` (optional, paid accounts), `HUNTER_API_KEY`,
 `VIRUSTOTAL_API_KEY`, `SECURITYTRAILS_API_KEY`. Without a key, the corresponding enricher
 is skipped with a clear notice (Shodan's keyless InternetDB lookup still runs for IPs).
 
@@ -302,4 +303,4 @@ MIT — see [LICENSE](LICENSE).
 
 ---
 
-<p align="center"><strong>Security Scanner v2.5.0</strong><br>Adaptive · MITRE-aligned · Offline-first</p>
+<p align="center"><strong>Security Scanner v2.5.1</strong><br>Adaptive · MITRE-aligned · Offline-first</p>

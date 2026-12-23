@@ -1,5 +1,23 @@
 # CHANGELOG
 
+## [2.5.1] - 2026-12-23
+
+### Changed
+- Nikto findings are rated by what they say, grouped per check, and informational by default:
+  a plain test server went from 22 "medium" alerts to one real one. Only default credentials
+  rate high. CVEs quoted by informational items are no longer attributed to the target.
+- Nuclei 3.11.1 with templates 10.5.4, subfinder 2.17.0.
+- **Censys:** moved to the Platform API; the previous one closed on 2026-09-30. Replace
+  `CENSYS_API_ID` / `CENSYS_API_SECRET` with `CENSYS_API_TOKEN`.
+
+### Fixed
+- A refused API key or exhausted quota is reported as such; "no data for this target" is no
+  longer mistaken for a failure.
+
+### Tests
+- The report is now checked in a real browser in CI. SARIF and DefectDojo exports were
+  validated with the parsers of DefectDojo 3.6.200.
+
 ## [2.5.0] - 2026-12-23
 
 ### Breaking

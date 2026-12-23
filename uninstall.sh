@@ -29,7 +29,7 @@ EOF
     echo -e "${NC}"
     echo "================================================================"
     echo -e "${WHITE}                    UNINSTALLATION SCRIPT${NC}"
-    echo -e "${CYAN}                         Version 2.5.0${NC}"
+    echo -e "${CYAN}                         Version 2.5.1${NC}"
     echo "================================================================"
     echo
 }

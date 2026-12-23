@@ -78,6 +78,48 @@ class TestNikto(unittest.TestCase):
     def test_empty(self):
         self.assertEqual(nikto.parse(""), [])
 
+    # Captured from Nikto 2.6.1 and 2.1.5 against a plain test server.
+    MODERN = """+ Platform:           Unknown
++ [013587] /: Suggested security header missing: referrer-policy. See: https://x/Referrer-Policy
++ [013587] /: Suggested security header missing: permissions-policy. See: https://x/Permissions-Policy
++ [600720] SimpleHTTP/0.6 appears to be outdated (current is at least 1.2).
++ [001361] /cgi.cgi/: CGI Directory found. See: https://nvd.nist.gov/vuln/detail/CVE-2004-1607
++ [001361] /webcgi/: CGI Directory found. See: https://nvd.nist.gov/vuln/detail/CVE-2004-1607
++ [007226] /.env: .env file found. The .env file may contain credentials.
++ [007342] /: X-Frame-Options header is deprecated and was replaced with the CSP header.
++ 27310 requests: 4 errors and 33 items reported on the remote host
++ 1 host(s) tested
+"""
+
+    def test_modern_output_is_grouped_and_rated(self):
+        found = {f.title: f for f in nikto.parse(self.MODERN)}
+        self.assertEqual({t: f.severity.label for t, f in found.items()}, {
+            "Missing security headers: referrer-policy, permissions-policy": "low",
+            "SimpleHTTP/0.6 appears to be outdated (current is at least 1.2).": "low",
+            "CGI Directory found. (2 paths, e.g. /cgi.cgi/)": "info",
+            "/.env: .env file found. The .env file may contain credentials.": "medium",
+            "/: X-Frame-Options header is deprecated and was replaced with the CSP header.": "info",
+        })
+        cgi = found["CGI Directory found. (2 paths, e.g. /cgi.cgi/)"]
+        self.assertEqual((cgi.cves, cgi.template_id), ([], "001361"))
+        self.assertIn("/webcgi/", cgi.evidence)
+
+    def test_repeated_legacy_hits_are_one_info_finding(self):
+        text = "".join("+ OSVDB-10944: /cgi%d/: text goes here\n" % n for n in range(22))
+        text = "+ ERROR: Host maximum execution time reached\n" + text + "+ 6469 items checked: 4 error(s)\n"
+        finding, = nikto.parse(text)
+        self.assertEqual(finding.severity, Severity.INFO)
+
+    def test_claims_are_medium_at_most_and_default_credentials_high(self):
+        for line, expected in (
+            ("/a.jsp: Versions 2.7 and earlier contain XSS vulnerabilities.", Severity.MEDIUM),
+            ("/b.php: Allows remote code execution. CVE-2017-0143", Severity.MEDIUM),
+            ("/manager/: Default account found for 'Tomcat' (ID 'tomcat', PW 'tomcat').", Severity.HIGH),
+            ("/x/: Directory indexing found.", Severity.LOW),
+            ("/robots.txt: contains 3 entries which should be manually viewed.", Severity.INFO),
+        ):
+            self.assertEqual(nikto.parse("+ " + line)[0].severity, expected, line)
+
 
 if __name__ == "__main__":
     unittest.main()

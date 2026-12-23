@@ -673,7 +673,7 @@ def render_html(assessment: Assessment) -> str:
             attr += ' aria-pressed="false"' if count else " disabled"
         return '<button type="button" class="stat" %s><b>%d</b> %s</button>' % (attr, count, label)
 
-    _sep = '<span class="sep">·</span>'
+    _sep = '<span class="sep" aria-hidden="true">·</span>'
     statusline = _sep.join([
         _stat(counts["critical"], "CRIT", 'data-sev="critical"'),
         _stat(counts["high"], "HIGH", 'data-sev="high"'),

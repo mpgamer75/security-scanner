@@ -8,13 +8,13 @@
 # Maintainers: run scripts/update-checksums.sh after changing any shipped file.
 # =============================================================================
 
-SCANNER_REF="${SCANNER_REF:-v2.5.0}"
-SUMS_SHA256="db7aa7ccef9bb6da14e47791302f5b92f8cdefcd48cfd3bc1b48612a891d6dd1"
+SCANNER_REF="${SCANNER_REF:-v2.5.1}"
+SUMS_SHA256="32f9f2e59460f3486b20a9f1092259c977066158bbc9d14e298f94ec650c53af"
 REPO_RAW="https://raw.githubusercontent.com/mpgamer75/security-scanner"
 
 # Pinned third-party versions. Go checks modules against its checksum database.
-SUBFINDER_VERSION="v2.6.6"
-NUCLEI_VERSION="v3.2.4"
+SUBFINDER_VERSION="v2.17.0"
+NUCLEI_VERSION="v3.11.1"
 ASSETFINDER_VERSION="v0.1.1"
 RUSTSCAN_VERSION="2.4.1"
 WAFW00F_VERSION="2.4.2"
@@ -61,7 +61,7 @@ EOF
     echo -e "${NC}"
     echo "================================================================"
     echo -e "${WHITE}                      INSTALLATION SCRIPT${NC}"
-    echo -e "${CYAN}                         Version 2.5.0${NC}"
+    echo -e "${CYAN}                         Version 2.5.1${NC}"
     echo "================================================================"
     echo
 }
@@ -532,7 +532,7 @@ configure_api_keys() {
     [ -f "$cfg_file" ] || : > "$cfg_file"
     chmod 600 "$cfg_file"
 
-    local keys=(SHODAN_API_KEY CENSYS_API_ID CENSYS_API_SECRET HUNTER_API_KEY VIRUSTOTAL_API_KEY SECURITYTRAILS_API_KEY)
+    local keys=(SHODAN_API_KEY CENSYS_API_TOKEN CENSYS_ORG_ID HUNTER_API_KEY VIRUSTOTAL_API_KEY SECURITYTRAILS_API_KEY)
     local name val tmp saved=0
     for name in "${keys[@]}"; do
         read -rsp "  $name (input hidden, blank to skip): " val; echo

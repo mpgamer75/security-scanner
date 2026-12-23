@@ -4,7 +4,7 @@
 services:
   scanner:
     build: .
-    image: security-scanner:2.5.0
+    image: security-scanner:2.5.1
     # Raw sockets for nmap / masscan; every other capability is dropped.
     cap_drop: [ALL]
     cap_add: [NET_RAW]

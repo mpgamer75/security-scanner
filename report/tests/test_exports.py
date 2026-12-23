@@ -33,6 +33,10 @@ class TestExports(unittest.TestCase):
         self.assertEqual(second["severity"], "Low")
         self.assertNotEqual(first["unique_id_from_tool"], second["unique_id_from_tool"])
 
+    def test_a_range_is_not_an_endpoint(self):
+        assessment = Assessment(target="10.0.0.0/24", findings=[HEADER])
+        self.assertNotIn("endpoints", json.loads(exports.render_defectdojo(assessment))["findings"][0])
+
     def test_empty(self):
         self.assertEqual(json.loads(exports.render_sarif(_assessment([])))["runs"][0]["results"], [])
         self.assertEqual(json.loads(exports.render_defectdojo(_assessment([])))["findings"], [])

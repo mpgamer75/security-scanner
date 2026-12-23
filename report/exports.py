@@ -100,7 +100,7 @@ def render_defectdojo(assessment: Assessment) -> str:
             "dynamic_finding": True,
         }
         host = finding.host or assessment.target
-        if host:
+        if host and "/" not in host:  # a scanned range is not a host
             endpoint = {"host": host}
             if finding.port:
                 endpoint["port"] = finding.port

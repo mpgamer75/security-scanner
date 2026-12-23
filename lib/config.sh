@@ -9,7 +9,7 @@
 # committed (config dir is outside the repo and *.env is gitignored).
 # =============================================================================
 
-CONFIG_KNOWN_KEYS="SHODAN_API_KEY CENSYS_API_ID CENSYS_API_SECRET HUNTER_API_KEY VIRUSTOTAL_API_KEY SECURITYTRAILS_API_KEY"
+CONFIG_KNOWN_KEYS="SHODAN_API_KEY CENSYS_API_TOKEN CENSYS_ORG_ID HUNTER_API_KEY VIRUSTOTAL_API_KEY SECURITYTRAILS_API_KEY"
 
 config_dir() {
     if [ -n "${SECURITY_SCANNER_CONFIG_DIR:-}" ]; then

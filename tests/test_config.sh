@@ -68,15 +68,15 @@ SHODAN_API_KEY=\$(touch $MARK)
 touch $MARK
 OUTDIR=/tmp/hijacked
 HUNTER_API_KEY="quoted-value"
-CENSYS_API_ID=bad"value
+CENSYS_API_TOKEN=bad"value
 CFG
 chmod 600 "$(config_file)"
-unset SHODAN_API_KEY HUNTER_API_KEY CENSYS_API_ID; OUTDIR=original
+unset SHODAN_API_KEY HUNTER_API_KEY CENSYS_API_TOKEN; OUTDIR=original
 load_config 2>/dev/null
 assert_eq "no" "$([ -e "$MARK" ] && echo yes || echo no)" "config file is never executed"
 assert_eq "original" "$OUTDIR" "config cannot set unrelated variables"
 assert_eq "" "$(get_key SHODAN_API_KEY)" "values with shell syntax are ignored"
-assert_eq "" "$(get_key CENSYS_API_ID)" "values that could break the curl config are ignored"
+assert_eq "" "$(get_key CENSYS_API_TOKEN)" "values that could break the curl config are ignored"
 assert_eq "quoted-value" "$(get_key HUNTER_API_KEY)" "quoted values are unquoted"
 assert_not_contains "$(env)" "quoted-value" "keys are not exported to child processes"
 
