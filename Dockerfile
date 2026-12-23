@@ -40,8 +40,13 @@ RUN chmod 755 /usr/local/bin/security \
 ENV NMAP_PRIVILEGED=1
 
 USER scanner
-# Nuclei finds nothing without templates; bake them in and check they are there.
-RUN nuclei -update-templates && test -d "$HOME/nuclei-templates/http"
+# Nuclei finds nothing without templates. Fetch a pinned archive: its own updater
+# reports success even when the download fails.
+RUN curl -fsSL -o /tmp/templates.tgz https://codeload.github.com/projectdiscovery/nuclei-templates/tar.gz/refs/tags/v10.0.0 \
+    && echo "35f74f481a31d3abd8772997df0c56082fa3b25da082f9490e996601bed4f741  /tmp/templates.tgz" | sha256sum --check \
+    && mkdir "$HOME/nuclei-templates" \
+    && tar -xzf /tmp/templates.tgz -C "$HOME/nuclei-templates" --strip-components=1 \
+    && rm /tmp/templates.tgz
 WORKDIR /scanner/output
 VOLUME ["/scanner/output"]
 
