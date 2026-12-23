@@ -1,4 +1,4 @@
-/* Red Team Field Report — client behavior. No dependencies. Progressive:
+/* Security assessment report — client behavior. No dependencies. Progressive:
    the report is fully readable with JS disabled; this adds filter/sort/theme,
    a live result count, clickable status readout, and an animated risk gauge. */
 (function () {
@@ -27,26 +27,20 @@
     syncToggle();
   }
 
-  /* ---- Animated risk gauge (draw the arc 0 -> score on load) ---- */
+  /* ---- Risk gauge: drawn at its score in the markup; replayed from 0 here ---- */
+  var reduce = !!window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   var arc = document.getElementById("gauge-arc");
-  if (arc) {
-    var score = parseFloat(arc.getAttribute("data-score")) || 0;
-    var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduce) {
-      arc.setAttribute("stroke-dasharray", score + " 100");
-    } else if (window.requestAnimationFrame) {
-      requestAnimationFrame(function () {
-        requestAnimationFrame(function () { arc.setAttribute("stroke-dasharray", score + " 100"); });
-      });
-    } else {
-      arc.setAttribute("stroke-dasharray", score + " 100");
-    }
+  if (arc && !reduce) {
+    var finalArc = arc.getAttribute("stroke-dasharray");
+    arc.style.transition = "none";
+    arc.setAttribute("stroke-dasharray", "0 100");
+    arc.getBoundingClientRect(); // commit the start value before animating
+    arc.style.transition = "";
+    arc.setAttribute("stroke-dasharray", finalArc);
   }
 
-  /* ---- Section jumping (used by the status readout) ---- */
-  function scrollToId(id) {
-    var el = document.getElementById(id);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  function scrollToEl(el) {
+    if (el) el.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
   }
 
   /* ---- Findings filter / search / sort ---- */
@@ -59,6 +53,25 @@
 
   var activeSeverities = new Set();
   var searchTerm = "";
+  var matchers = [];
+
+  /* Every word must match. An IPv4 (with optional port) matches exactly, so
+     10.0.0.1 does not return 10.0.0.10. */
+  function setSearch(value) {
+    searchTerm = value.trim().toLowerCase();
+    matchers = searchTerm.split(/\s+/).filter(Boolean).map(function (word) {
+      if (/^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(word)) {
+        var re = new RegExp("(^|[^\\d.])" + word.replace(/\./g, "\\.") + "(?!\\d)");
+        return function (hay) { return re.test(hay); };
+      }
+      return function (hay) { return hay.indexOf(word) !== -1; };
+    });
+  }
+
+  function evidenceOf(row) {
+    var next = row.nextElementSibling;
+    return next && next.classList.contains("evidence-row") ? next : null;
+  }
 
   function rows() {
     return table ? Array.prototype.slice.call(table.querySelectorAll("tbody tr.frow")) : [];
@@ -85,11 +98,11 @@
       var sev = row.getAttribute("data-sev");
       var hay = (row.getAttribute("data-search") || "").toLowerCase();
       var sevOk = activeSeverities.size === 0 || activeSeverities.has(sev);
-      var textOk = !searchTerm || hay.indexOf(searchTerm) !== -1;
+      var textOk = matchers.every(function (match) { return match(hay); });
       var visible = sevOk && textOk;
       row.classList.toggle("hidden", !visible);
-      var ev = row.nextElementSibling;
-      if (ev && ev.classList.contains("evidence-row") && !visible) ev.classList.add("hidden");
+      var ev = evidenceOf(row);
+      if (ev) ev.classList.toggle("hidden", !visible);
       if (visible) shown++;
     });
     if (emptyHint) emptyHint.classList.toggle("hidden", shown !== 0);
@@ -98,7 +111,7 @@
 
   function setSeverity(sev, pressed) {
     if (pressed) activeSeverities.add(sev); else activeSeverities.delete(sev);
-    document.querySelectorAll('[data-sev-filter="' + sev + '"]').forEach(function (el) {
+    document.querySelectorAll('[data-sev-filter="' + sev + '"], .stat[data-sev="' + sev + '"]').forEach(function (el) {
       el.setAttribute("aria-pressed", pressed ? "true" : "false");
     });
     applyFilters();
@@ -112,7 +125,7 @@
 
   if (searchBox) {
     searchBox.addEventListener("input", function () {
-      searchTerm = searchBox.value.trim().toLowerCase();
+      setSearch(searchBox.value);
       applyFilters();
     });
   }
@@ -120,21 +133,24 @@
   function clearAll() {
     activeSeverities.clear();
     if (searchBox) searchBox.value = "";
-    searchTerm = "";
-    document.querySelectorAll("[data-sev-filter]").forEach(function (el) {
+    setSearch("");
+    document.querySelectorAll("[data-sev-filter], .stat[data-sev]").forEach(function (el) {
       el.setAttribute("aria-pressed", "false");
     });
     applyFilters();
   }
-  if (clearBtn) clearBtn.addEventListener("click", clearAll);
+  if (clearBtn) clearBtn.addEventListener("click", function () {
+    clearAll();
+    if (searchBox) searchBox.focus(); // the button has just hidden itself
+  });
 
   /* ---- Status readout: severity stats filter; the rest jump to a section ---- */
   document.querySelectorAll(".statusline .stat").forEach(function (el) {
     el.addEventListener("click", function () {
       var sev = el.getAttribute("data-sev");
       var jump = el.getAttribute("data-jump");
-      if (sev) { toggleSeverity(sev); scrollToId("findings"); }
-      else if (jump) { scrollToId(jump); }
+      if (sev) { toggleSeverity(sev); scrollToEl(document.getElementById("findings")); }
+      else if (jump) { scrollToEl(document.getElementById(jump)); }
     });
   });
 
@@ -143,8 +159,10 @@
   function markSort() {
     document.querySelectorAll("th.sortable").forEach(function (th) {
       th.classList.remove("sort-asc", "sort-desc");
+      th.removeAttribute("aria-sort");
       if (th.getAttribute("data-sort") === sortState.key) {
         th.classList.add(sortState.dir === 1 ? "sort-asc" : "sort-desc");
+        th.setAttribute("aria-sort", sortState.dir === 1 ? "ascending" : "descending");
       }
     });
   }
@@ -153,37 +171,57 @@
     var tbody = table.querySelector("tbody");
     if (sortState.key === key) sortState.dir *= -1;
     else { sortState.key = key; sortState.dir = key === "severity" ? -1 : 1; }
-    var pairs = rows().map(function (row) {
-      var ev = row.nextElementSibling;
-      return { row: row, ev: (ev && ev.classList.contains("evidence-row")) ? ev : null };
-    });
+    var pairs = rows().map(function (row) { return { row: row, ev: evidenceOf(row) }; });
+    function attr(p, name) { return p.row.getAttribute("data-" + name) || ""; }
+    function num(p, name) { return parseFloat(attr(p, name)) || 0; }
     pairs.sort(function (a, b) {
-      var av = a.row.getAttribute("data-" + key) || "";
-      var bv = b.row.getAttribute("data-" + key) || "";
-      if (key === "severity" || key === "port") {
-        av = parseFloat(av) || 0; bv = parseFloat(bv) || 0;
-        return (av - bv) * sortState.dir;
-      }
-      return av.localeCompare(bv) * sortState.dir;
+      var main = key === "severity"
+        ? num(a, key) - num(b, key)
+        : attr(a, key).localeCompare(attr(b, key), undefined, { numeric: true });
+      if (!main && key === "host") main = num(a, "port") - num(b, "port");
+      return main * sortState.dir || num(b, "severity") - num(a, "severity");
     });
     pairs.forEach(function (p) { tbody.appendChild(p.row); if (p.ev) tbody.appendChild(p.ev); });
     markSort();
   }
   document.querySelectorAll("th.sortable").forEach(function (th) {
-    th.addEventListener("click", function () { sortBy(th.getAttribute("data-sort")); });
+    var btn = th.querySelector("button");
+    if (btn) btn.addEventListener("click", function () { sortBy(th.getAttribute("data-sort")); });
   });
 
-  /* ---- Evidence expand ---- */
+  /* ---- Details: visible in the markup, collapsed here ---- */
+  function setOpen(btn, open) {
+    var ev = document.getElementById(btn.getAttribute("data-target"));
+    if (ev) ev.classList.toggle("open", open);
+    btn.textContent = open ? "\u2212" : "+";
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
   document.querySelectorAll(".expand-btn").forEach(function (btn) {
+    setOpen(btn, false);
     btn.addEventListener("click", function () {
-      var id = btn.getAttribute("data-target");
-      var ev = document.getElementById(id);
-      if (!ev) return;
-      var open = !ev.classList.contains("hidden");
-      ev.classList.toggle("hidden", open);
-      btn.textContent = open ? "+" : "−";
-      btn.setAttribute("aria-expanded", open ? "false" : "true");
+      setOpen(btn, btn.getAttribute("aria-expanded") !== "true");
     });
+  });
+
+  /* ---- Link to one finding (#f-...) ---- */
+  function openLinked() {
+    var row = location.hash.indexOf("#f-") === 0 && document.getElementById(location.hash.slice(1));
+    if (!row) return;
+    if (row.classList.contains("hidden")) clearAll();
+    var btn = row.querySelector(".expand-btn");
+    if (btn) setOpen(btn, true);
+    row.scrollIntoView({ block: "start" });
+  }
+  window.addEventListener("hashchange", openLinked);
+
+  /* ---- Print: unfold CVE lists, then restore them ---- */
+  var unfolded = [];
+  window.addEventListener("beforeprint", function () {
+    unfolded = Array.prototype.slice.call(document.querySelectorAll("details:not([open])"));
+    unfolded.forEach(function (d) { d.open = true; });
+  });
+  window.addEventListener("afterprint", function () {
+    unfolded.forEach(function (d) { d.open = false; });
   });
 
   /* ---- Keyboard: "/" focuses search, Esc clears filters ---- */
@@ -225,16 +263,20 @@
 
   var mdBtn = document.getElementById("copy-markdown");
   if (mdBtn) {
+    var mdLabel = mdBtn.textContent, mdTimer = 0;
+    var flash = function (text) {
+      mdBtn.textContent = text;
+      clearTimeout(mdTimer);
+      mdTimer = setTimeout(function () { mdBtn.textContent = mdLabel; }, 1400);
+    };
     mdBtn.addEventListener("click", function () {
       var md = document.getElementById("markdown-source");
       var text = md ? md.textContent : "";
+      var save = function () { download("assessment.md", text, "text/markdown"); flash("Downloaded"); };
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(function () {
-          var prev = mdBtn.textContent; mdBtn.textContent = "Copied";
-          setTimeout(function () { mdBtn.textContent = prev; }, 1400);
-        });
+        navigator.clipboard.writeText(text).then(function () { flash("Copied"); }, save);
       } else {
-        download("assessment.md", text, "text/markdown");
+        save();
       }
     });
   }
@@ -242,4 +284,9 @@
   /* ---- Initial sync ---- */
   markSort();
   updateChrome(totalFindings);
+  openLinked();
+  // Browsers restore the search box on Back: apply what it says.
+  window.addEventListener("pageshow", function () {
+    if (searchBox && searchBox.value) { setSearch(searchBox.value); applyFilters(); }
+  });
 })();

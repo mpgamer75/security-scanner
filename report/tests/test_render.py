@@ -174,7 +174,7 @@ class TestRenderInteractiveHooks(unittest.TestCase):
         # arc starts at 0 and carries the target score for app.js to animate to.
         self.assertIn('id="gauge-arc"', html)
         self.assertIn('data-score="65"', html)
-        self.assertIn('stroke-dasharray="0 100"', html)
+        self.assertRegex(html, r'stroke-dasharray="[1-9]\d* 100"')  # readable without JS
 
     def test_statusline_stats_are_interactive(self):
         html = render.render_html(_sample())
@@ -194,6 +194,53 @@ class TestRenderInteractiveHooks(unittest.TestCase):
         html = render.render_html(_sample())
         self.assertIn('class="sortable" data-sort="severity"', html)
         self.assertIn('data-sort="host"', html)
+
+
+class TestHonestWording(unittest.TestCase):
+    def test_no_findings_is_never_presented_as_safe(self):
+        empty = Assessment(target="10.0.0.5", gaps=[{"name": "Nuclei", "status": "timed out"}])
+        page = render.render_html(empty)
+        self.assertIn("NOT RATED", page)
+        self.assertIn("does not show that the target is secure", page)
+        self.assertIn("partial coverage", page)
+        self.assertNotIn("target is clean", page)
+        for text in (page, render.render_markdown(empty), render.render_summary(empty)):
+            self.assertNotIn("LOW RISK", text)
+            self.assertNotIn("(LOW)", text)
+        self.assertIn('"risk_level": "not rated"', render.render_json(empty))
+
+    def test_findings_are_not_called_confirmed(self):
+        finding = Finding(title="Known CVEs", severity=Severity.HIGH, template_id="vulners", source="nmap-nse")
+        page = render.render_html(Assessment(target="x", findings=[finding]))
+        self.assertIn("version banner only", page)
+        self.assertNotIn("Confirmed high", page)
+
+
+class TestFindingsTable(unittest.TestCase):
+    def test_links_are_stable_and_unique(self):
+        def finding(title):
+            return Finding(title=title, severity=Severity.LOW, host="h", port=1)
+        before = render._finding_ids([finding("a"), finding("b")])
+        after = render._finding_ids([finding("new"), finding("b"), finding("a"), finding("a")])
+        self.assertEqual([after[2], after[1]], before)
+        self.assertEqual(len(set(after)), 4)
+
+    def test_long_cve_lists_fold(self):
+        cves = ["CVE-2020-%d" % n for n in range(1000, 1014)]
+        page = render._cve_links(cves)
+        self.assertIn("+11 more", page)
+        self.assertTrue(all(c in page for c in cves))
+        self.assertNotIn("<details>", render._cve_links(cves[:4]))
+
+    def test_details_are_escaped(self):
+        finding = Finding(title="t", evidence="<i>e</i>", template_id="<i>c</i>", remediation="<i>r</i>")
+        self.assertNotIn("<i>", render._details(finding))
+
+    def test_guidance_groups_hosts_and_says_when_it_truncates(self):
+        same = [Finding(title="x", severity=Severity.HIGH, host="10.0.0.%d" % n) for n in range(3)]
+        self.assertEqual(render._guidance(same).count("guidance-item"), 1)
+        many = [Finding(title="t%d" % n, severity=Severity.HIGH) for n in range(45)]
+        self.assertIn("Showing 40 of 45", render._guidance(many))
 
 
 if __name__ == "__main__":

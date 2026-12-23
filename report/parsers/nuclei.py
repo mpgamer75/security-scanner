@@ -19,7 +19,7 @@ _LINE_RE = re.compile(
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
-def _host_port(matched_at: str) -> Tuple[Optional[str], Optional[int]]:
+def host_port(matched_at: str) -> Tuple[Optional[str], Optional[int]]:
     """Extract host + port from a nuclei matched-at (URL or host:port)."""
     target = matched_at
     if "://" not in target:
@@ -39,7 +39,7 @@ def parse(text: str) -> List[Finding]:
         if not match:
             continue
         tid = match.group("tid")
-        host, port = _host_port(match.group("at"))
+        host, port = host_port(match.group("at"))
         cves = extract_cves(tid + " " + (match.group("extra") or ""))
         findings.append(
             Finding(

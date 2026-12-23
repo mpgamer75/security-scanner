@@ -96,6 +96,11 @@ class TestCollect(unittest.TestCase):
         assessment = collect.build_assessment(self.tmp, target="10.0.0.5")
         self.assertGreaterEqual(severity.risk_score(assessment.findings), 60)
 
+    def test_nikto_findings_are_located_from_the_url(self):
+        assessment = collect.build_assessment(self.tmp, target="10.0.0.5", url="https://app.example.com/")
+        places = {(f.host, f.port) for f in assessment.findings if f.source == "nikto"}
+        self.assertEqual(places, {("app.example.com", 443)})
+
     def test_missing_directory_is_empty_not_error(self):
         assessment = collect.build_assessment(os.path.join(self.tmp, "nope"), target="x")
         self.assertEqual(assessment.findings, [])

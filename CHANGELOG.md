@@ -25,6 +25,15 @@
 - SARIF and DefectDojo exports; `security diff` and `--diff`.
 - `--engagement-id`, `--allow-intrusive`, `--decoys`, `--update-templates`.
 
+### HTML report
+- A run without findings is "not rated", never "low risk" or "clean", in every format.
+- Findings are described as reported, not "confirmed"; guidance is grouped by issue.
+- Printing gives a complete light PDF: evidence, colours, real table, repeated headers.
+- Works with scripts blocked; keyboard sorting, WCAG AA contrast, phone layout.
+- Search matches `host:port`, severity and source, and an exact IP; links to a single finding.
+- Fixed: shifted Attack Surface columns, sorting by source, Nikto findings without a host,
+  silent truncation of long lists, content touching the window edges.
+
 ### Security
 - User input is never interpolated into shell commands (command injection through `-u`).
 - `config.env` is parsed instead of sourced; API keys stay out of argument lists and the

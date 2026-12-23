@@ -5,6 +5,7 @@ Design goals: everything HTML-escaped (no injection), no external resources
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
@@ -88,6 +89,31 @@ def _risk_level(score: int) -> str:
     return "low"
 
 
+def _rating(findings: List[Finding]):
+    """(score, level). No finding is "not rated", never "low risk": an empty
+    result does not show that the target is secure."""
+    score = sev.risk_score(findings)
+    return score, _risk_level(score) if findings else "not rated"
+
+
+def _rating_text(score: int, level: str) -> str:
+    if level == "not rated":
+        return "not rated (no findings: this does not show that the target is secure)"
+    return "%d/100 (%s)" % (score, level.upper())
+
+
+def _loc(finding: Finding) -> str:
+    host = finding.host or ""
+    if finding.port and ":" in host:
+        host = "[%s]" % host
+    return "%s:%s" % (host, finding.port) if finding.port else host
+
+
+def _known(finding: Finding):
+    """(plain name, fix) for a well-known issue, else None."""
+    return next((_GUIDANCE[c.upper()] for c in finding.cves if c.upper() in _GUIDANCE), None)
+
+
 # --------------------------------------------------------------------------- #
 # HTML fragments
 # --------------------------------------------------------------------------- #
@@ -99,22 +125,27 @@ def _sev_chip(severity: Severity) -> str:
     )
 
 
-def _gauge(score: int, level: str) -> str:
-    # The arc starts at 0 and is animated to `score` by app.js on load (JS reads
-    # data-score); with JS disabled it still shows the number below.
+def _gauge(score: int, level: str, partial: bool) -> str:
+    # The arc is drawn at its score; app.js replays it from 0. Nothing is drawn
+    # for 0 (a round cap would leave a dot).
+    rated = level != "not rated"
+    color = "var(--sev-%s)" % level if rated else "var(--ink-3)"
+    arc = (
+        '<path id="gauge-arc" class="gauge-arc" d="M8 60 A 52 52 0 0 1 112 60" fill="none" '
+        'stroke="%s" stroke-width="10" stroke-linecap="round" pathLength="100" '
+        'stroke-dasharray="%d 100" data-score="%d"/>' % (color, score, score) if score else ""
+    )
+    number = '%d<span class="gauge-max">/100</span>' % score if rated else "&mdash;"
+    label = "Risk score %d of 100, %s" % (score, level) if rated else "Risk not rated: no findings"
     return (
         '<div class="gauge">'
-        '<svg viewBox="0 0 120 72" width="120" height="72" role="img" '
-        'aria-label="Risk score %d of 100">'
+        '<svg viewBox="0 0 120 72" width="120" height="72" role="img" aria-label="%s">'
         '<path d="M8 60 A 52 52 0 0 1 112 60" fill="none" stroke="var(--hair-strong)" '
-        'stroke-width="10" stroke-linecap="round"/>'
-        '<path id="gauge-arc" class="gauge-arc" d="M8 60 A 52 52 0 0 1 112 60" fill="none" '
-        'stroke="var(--sev-%s)" stroke-width="10" stroke-linecap="round" pathLength="100" '
-        'stroke-dasharray="0 100" data-score="%d"/></svg>'
-        '<div class="gauge-score num" id="gauge-score" data-score="%d">%d'
-        '<span style="font-size:1rem;color:var(--ink-3)">/100</span></div>'
-        '<div class="gauge-level" style="color:var(--sev-%s)">%s risk</div>'
-        "</div>" % (score, level, score, score, score, level, level.upper())
+        'stroke-width="10" stroke-linecap="round"/>%s</svg>'
+        '<div class="gauge-score num" id="gauge-score" data-score="%d">%s</div>'
+        '<div class="gauge-level" style="color:%s">%s</div>%s</div>'
+        % (label, arc, score, number, color, level.upper() + (" RISK" if rated else ""),
+           '<div class="gauge-partial">partial coverage</div>' if partial else "")
     )
 
 
@@ -124,7 +155,7 @@ def _spine(counts: Dict[str, int], total: int) -> str:
         label = severity.label
         count = counts[label]
         # min flex so empty tiers stay visible/clickable but tiny
-        grow = max(count, 0.18)
+        grow = max(count, 0.2)
         if count == 0:
             rows.append(
                 '<div class="spine-seg empty seg-%s" data-sev-filter="%s" style="flex:%s">'
@@ -141,8 +172,8 @@ def _spine(counts: Dict[str, int], total: int) -> str:
     return (
         '<aside class="spine"><div class="spine-title">Severity</div>'
         '<div class="spine-bar" role="group" aria-label="Findings by severity">%s</div>'
-        '<div class="spine-hint">%d findings. Click a band to filter.</div></aside>'
-        % ("".join(rows), total)
+        '<div class="spine-hint">%d findings.%s</div></aside>'
+        % ("".join(rows), total, " Click a band to filter." if total else "")
     )
 
 
@@ -177,6 +208,7 @@ def _cve_links(cves: List[str]) -> str:
     if not cves:
         return '<span class="f-src">&mdash;</span>'
     parts = []
+    shown = 3 if len(cves) > 4 else len(cves)
     for cve in cves:
         cve_e = _esc(cve)
         parts.append(
@@ -186,7 +218,11 @@ def _cve_links(cves: List[str]) -> str:
             'rel="noopener" title="Exploit-DB">[edb]</a></span>'
             % (cve_e, cve_e, cve_e)
         )
-    return '<div class="cve-list">%s</div>' % "".join(parts)
+    more = ""
+    if len(parts) > shown:
+        more = ('<details><summary>+%d more</summary><div class="cve-list">%s</div></details>'
+                % (len(parts) - shown, "".join(parts[shown:])))
+    return '<div class="cve-list">%s%s</div>' % ("".join(parts[:shown]), more)
 
 
 def _tech_cell(finding: Finding) -> str:
@@ -203,74 +239,110 @@ def _tech_cell(finding: Finding) -> str:
     return " ".join(links)
 
 
-def _findings_table(findings: List[Finding]) -> str:
+def _finding_ids(findings: List[Finding]) -> List[str]:
+    """Anchors derived from content, so a shared link survives a re-render."""
+    ids, seen = [], {}
+    for f in findings:
+        key = "|".join([f.host or "", str(f.port or ""), f.title, ",".join(sorted(f.cves))])
+        base = "f-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:10]
+        seen[base] = seen.get(base, 0) + 1
+        ids.append(base if seen[base] == 1 else "%s-%d" % (base, seen[base]))
+    return ids
+
+
+def _details(finding: Finding) -> str:
+    """Content of the expandable row: fix, metadata, raw evidence."""
+    known = _known(finding)
+    fix = finding.remediation or (known[1] if known else None)
+    meta = [("CVSS", finding.cvss), ("Check", finding.template_id), ("OWASP", finding.owasp)]
+    parts = []
+    if fix:
+        parts.append('<p class="ev-fix"><b>What to do:</b> %s</p>' % _esc(fix))
+    meta_html = " · ".join("%s: %s" % (k, _esc(v)) for k, v in meta if v)
+    if meta_html:
+        parts.append('<p class="ev-meta">%s</p>' % meta_html)
+    if finding.evidence:
+        parts.append('<div class="evidence">%s</div>' % _esc(finding.evidence))
+    return "".join(parts)
+
+
+_EXPORTS = ('<button type="button" class="btn" id="export-json">Export JSON</button>'
+            '<button type="button" class="btn" id="copy-markdown">Copy Markdown</button>')
+
+
+def _th(key: str, label: str) -> str:
+    return ('<th scope="col" class="sortable" data-sort="%s">'
+            '<button type="button" class="th-btn">%s</button></th>' % (key, label))
+
+
+def _findings_table(assessment: Assessment) -> str:
+    findings = assessment.findings
     if not findings:
+        gaps = ""
+        if assessment.gaps:
+            gaps = " %d step(s) gave no usable result: see the coverage notice above." % len(assessment.gaps)
         return (
-            '<div class="empty-hint">No findings parsed. Either the target is clean '
-            "or the relevant scans were not run.</div>"
+            '<div class="toolbar">%s</div><div class="empty-hint">No findings recorded. This does not show '
+            "that the target is secure: only that the completed checks reported nothing.%s</div>"
+            % (_EXPORTS, gaps)
         )
     body = []
-    for i, f in enumerate(findings):
-        loc = _esc(f.host or "")
-        if f.port:
-            loc += ":" + str(f.port)
+    for i, (f, fid) in enumerate(zip(findings, _finding_ids(findings))):
+        loc = _loc(f)
+        known = _known(f)
         search_hay = " ".join(
-            filter(None, [f.title, f.host, str(f.port or ""), f.source, " ".join(f.cves),
+            filter(None, [f.title, loc, f.host, str(f.port or ""), f.source, f.severity.label, f.service,
+                          f.template_id, known[0] if known else None, " ".join(f.cves),
                           " ".join(t.get("technique", "") for t in f.mitre)])
         )
         ev_id = "ev-%d" % i
-        has_ev = bool(f.evidence)
+        details = _details(f)
         expand = (
-            '<button class="expand-btn" data-target="%s" aria-expanded="false" '
-            'aria-label="Toggle evidence">+</button>' % ev_id
-            if has_ev else ""
+            '<button type="button" class="expand-btn" data-target="%s" aria-controls="%s" '
+            'aria-expanded="true" aria-label="Details of %s">\u2212</button>' % (ev_id, ev_id, _esc(f.title))
+            if details else '<span class="expand-gap"></span>'
         )
         body.append(
-            '<tr class="frow %s" data-severity="%d" data-sev="%s" data-host="%s" data-port="%s" '
-            'data-title="%s" data-search="%s">'
+            '<tr class="frow %s" id="%s" data-severity="%d" data-sev="%s" data-host="%s" data-port="%s" '
+            'data-title="%s" data-source="%s" data-search="%s">'
             "<td>%s</td>"
             '<td class="f-loc">%s</td>'
-            '<td class="f-title">%s %s</td>'
-            "<td>%s</td>"
+            '<td class="f-title"><div class="f-main">%s<div>%s <a class="f-link" href="#%s" '
+            'aria-label="Link to this finding">#</a>%s</div></div></td>'
+            '<td class="%s">%s</td>'
             '<td class="f-tech">%s</td>'
             '<td class="f-src">%s</td>'
             "</tr>"
             % (
-                _ACCENT_CLASS[f.severity], int(f.severity), f.severity.label, _esc(f.host or ""),
-                _esc(f.port or 0), _esc(f.title.lower()), _esc(search_hay.lower()),
-                _sev_chip(f.severity), loc or "&mdash;", _esc(f.title), expand,
-                _cve_links(f.cves), _tech_cell(f), _esc(f.source or ""),
+                _ACCENT_CLASS[f.severity], fid, int(f.severity), f.severity.label, _esc(f.host or ""),
+                _esc(f.port or 0), _esc(f.title.lower()), _esc((f.source or "").lower()),
+                _esc(search_hay.lower()),
+                _sev_chip(f.severity), _esc(loc) or "&mdash;", expand, _esc(f.title), fid,
+                '<div class="f-plain">%s</div>' % _esc(known[0]) if known else "",
+                "f-cve" if f.cves else "f-cve is-empty", _cve_links(f.cves), _tech_cell(f), _esc(f.source or ""),
             )
         )
-        if has_ev:
-            body.append(
-                '<tr class="evidence-row hidden" id="%s"><td colspan="6">'
-                '<div class="evidence">%s</div></td></tr>'
-                % (ev_id, _esc(f.evidence))
-            )
+        if details:
+            # Visible by default: only app.js (html.js) collapses it, so the
+            # report stays complete where scripts are blocked.
+            body.append('<tr class="evidence-row" id="%s"><td colspan="6">%s</td></tr>' % (ev_id, details))
     filters = "".join(
-        '<button class="chip" data-sev-filter="%s" aria-pressed="false">'
+        '<button type="button" class="chip" data-sev-filter="%s" aria-pressed="false">'
         '<span class="dot" style="background:var(--sev-%s)"></span>%s</button>'
         % (s.label, s.label, s.label) for s in _SEV_ORDER
     )
     return (
         '<div class="toolbar">'
         '<input id="finding-search" class="search" type="search" '
-        'placeholder="search findings, hosts, CVEs, ATT&amp;CK ids…" aria-label="Search findings">'
-        '<div class="filters">%s</div>'
-        '<button class="btn hidden" id="clear-filters">✕ Clear filters</button>'
-        '<button class="btn" id="export-json">Export JSON</button>'
-        '<button class="btn" id="copy-markdown">Copy Markdown</button>'
-        "</div>"
-        '<table class="tbl" id="findings-table"><thead><tr>'
-        '<th class="sortable" data-sort="severity">Severity</th>'
-        '<th class="sortable" data-sort="host">Host:Port</th>'
-        '<th class="sortable" data-sort="title">Finding</th>'
-        "<th>CVE</th><th>ATT&amp;CK</th>"
-        '<th class="sortable" data-sort="source">Source</th>'
+        'placeholder="search: host:port, CVE, title, source…" aria-label="Search findings">'
+        '<div class="filters" role="group" aria-label="Filter by severity">%s</div>'
+        '<button type="button" class="btn hidden" id="clear-filters">✕ Clear filters</button>%s</div>'
+        '<table class="tbl" id="findings-table"><thead><tr>%s%s%s'
+        '<th scope="col" class="w-cve">CVE</th><th scope="col" class="w-tech">ATT&amp;CK</th>%s'
         "</tr></thead><tbody>%s</tbody></table>"
         '<div class="empty-hint hidden" id="findings-empty">No findings match the current filter.</div>'
-        % (filters, "".join(body))
+        % (filters, _EXPORTS, _th("severity", "Severity"), _th("host", "Host:Port"), _th("title", "Finding"),
+           _th("source", "Source"), "".join(body))
     )
 
 
@@ -284,18 +356,18 @@ def _surface(assessment: Assessment) -> str:
         rows = []
         for svc in host.services:
             crit = " crit" if svc.is_critical else ""
-            tag = '<span class="tag">critical port</span>' if svc.is_critical else ""
+            tag = '<br><span class="tag">sensitive port</span>' if svc.is_critical else ""
             rows.append(
-                '<tr class="%s"><td>%s/%s</td><td>%s</td><td>%s</td><td>%s</td></tr>'
-                % (crit.strip(), _esc(svc.port), _esc(svc.proto), _esc(svc.name or "—"),
-                   _esc(svc.version or "—"), tag)
+                '<tr class="%s"><td>%s/%s%s</td><td>%s</td><td>%s</td></tr>'
+                % (crit.strip(), _esc(svc.port), _esc(svc.proto), tag, _esc(svc.name or "—"),
+                   _esc(svc.version or "—"))
             )
         os_line = '<span class="os">%s</span>' % _esc(host.os) if host.os else ""
         blocks.append(
             '<div class="host-block"><div class="host-head"><span>%s</span>%s'
             '<span class="os">%d services</span></div>'
-            '<table class="svc-tbl"><thead><tr><th>Port</th><th>Proto</th>'
-            "<th>Service</th><th>Version</th><th></th></tr></thead><tbody>%s</tbody></table></div>"
+            '<table class="svc-tbl"><thead><tr><th scope="col">Port</th>'
+            '<th scope="col">Service</th><th scope="col">Version</th></tr></thead><tbody>%s</tbody></table></div>'
             % (_esc(host.ip or assessment.target), os_line, len(host.services), "".join(rows))
         )
     return "".join(blocks)
@@ -330,6 +402,12 @@ def _mitre_matrix(findings: List[Finding]) -> str:
     return '<div class="matrix">%s</div>' % "".join(cols)
 
 
+def _more(items: List[str], limit: int) -> str:
+    if len(items) <= limit:
+        return ""
+    return '<li class="more">+%d more in assessment.json</li>' % (len(items) - limit)
+
+
 def _osint(assessment: Assessment) -> str:
     a = assessment.assets
     cards = []
@@ -339,13 +417,13 @@ def _osint(assessment: Assessment) -> str:
             '<span class="pill">%s</span></div></div>' % _esc(a.waf)
         )
     if a.subdomains:
-        items = "".join("<li>%s</li>" % _esc(s) for s in a.subdomains[:200])
+        items = "".join("<li>%s</li>" % _esc(s) for s in a.subdomains[:200]) + _more(a.subdomains, 200)
         cards.append(
             '<div class="card"><h3>Subdomains (%d)</h3><ul>%s</ul></div>'
             % (len(a.subdomains), items)
         )
     if a.emails:
-        items = "".join("<li>%s</li>" % _esc(e) for e in a.emails[:100])
+        items = "".join("<li>%s</li>" % _esc(e) for e in a.emails[:100]) + _more(a.emails, 100)
         cards.append(
             '<div class="card"><h3>Emails (%d)</h3><ul>%s</ul></div>'
             % (len(a.emails), items)
@@ -356,39 +434,39 @@ def _osint(assessment: Assessment) -> str:
 
 
 def _guidance(findings: List[Finding]) -> str:
-    actionable = [f for f in findings if f.severity >= Severity.HIGH]
-    if not actionable:
-        return (
-            '<div class="empty-hint">No high or critical findings require exploitation '
-            "guidance. Focus on hardening the attack surface below.</div>"
-        )
+    """One card per issue, listing every affected host."""
+    groups: Dict[str, List[Finding]] = {}
+    for f in findings:
+        if f.severity >= Severity.HIGH:
+            known = _known(f)
+            groups.setdefault(known[0] if known else f.title, []).append(f)
+    if not groups:
+        return '<div class="empty-hint">No high or critical findings were recorded.</div>'
+    limit = 40
     items = []
-    for f in actionable[:40]:
-        summary, detail = None, None
-        for cve in f.cves:
-            if cve.upper() in _GUIDANCE:
-                summary, detail = _GUIDANCE[cve.upper()]
-                break
-        if not detail:
-            detail = (
-                "Confirmed %s finding. Validate manually and correlate with Exploit-DB / "
-                "searchsploit and vendor advisories before acting. Exploitation itself is "
-                "out of scope for this recon tool." % f.severity.label
-            )
-        loc = _esc(f.host or "")
-        if f.port:
-            loc += ":" + str(f.port)
-        techs = " ".join(_esc(t.get("technique", "")) for t in f.mitre)
-        crit_cls = " crit" if f.severity == Severity.CRITICAL else ""
-        head = _esc(summary) if summary else _esc(f.title)
+    for name, group in list(groups.items())[:limit]:
+        f = max(group, key=lambda g: g.severity)
+        known = _known(f)
+        if known:
+            detail = known[1]
+        elif f.template_id == "vulners":
+            detail = ("Deduced from the version banner only; the fix may have been backported. "
+                      "Check the installed package version.")
+        else:
+            detail = ("Reported by %s, not verified by exploitation. Check the evidence and the "
+                      "vendor advisory, then patch or mitigate." % (f.source or "the scanner"))
+        places = list(dict.fromkeys(_loc(g) for g in group if _loc(g)))
+        where = ", ".join(places[:12]) + (" +%d more" % (len(places) - 12) if len(places) > 12 else "")
+        techs = " ".join(dict.fromkeys(t.get("technique", "") for g in group for t in g.mitre))
         items.append(
             '<div class="guidance-item%s"><h3>%s %s</h3>'
-            '<div class="gmeta"><span>%s</span><span>%s</span>'
-            '<span class="roe-tag">authorized ROE only</span></div>'
-            "<p>%s</p></div>"
-            % (crit_cls, _sev_chip(f.severity), head, loc or "&mdash;",
-               techs or "", _esc(detail))
+            '<div class="gmeta"><span>%s</span><span>%s</span></div><p>%s</p></div>'
+            % (" crit" if f.severity == Severity.CRITICAL else "", _sev_chip(f.severity), _esc(name),
+               _esc(where) or "&mdash;", _esc(techs), _esc(detail))
         )
+    if len(groups) > limit:
+        items.append('<div class="empty-hint">Showing %d of %d issues; the rest are in the findings table.</div>'
+                     % (limit, len(groups)))
     return "".join(items)
 
 
@@ -399,14 +477,14 @@ def _recommendations(assessment: Assessment) -> str:
     if counts["critical"]:
         recs.append(("Remediate critical findings now",
                      "Patch or isolate the %d critical issue(s) immediately; they are the "
-                     "highest-probability entry points." % counts["critical"]))
+                     "most severe issues reported." % counts["critical"]))
     if counts["high"]:
         recs.append(("Prioritize high-severity patching",
                      "Establish an SLA to remediate the %d high-severity issue(s) within days."
                      % counts["high"]))
     crit_ports = sorted({s.port for h in assessment.hosts for s in h.services if s.is_critical})
     if crit_ports:
-        recs.append(("Reduce exposed critical services",
+        recs.append(("Reduce exposed sensitive services",
                      "Restrict or firewall exposed management/database ports (%s). Disable "
                      "legacy protocols such as SMBv1 and Telnet." %
                      ", ".join(str(p) for p in crit_ports)))
@@ -442,8 +520,7 @@ def _summary_dict(assessment: Assessment) -> Dict:
 
 def render_json(assessment: Assessment) -> str:
     data = assessment.to_dict()
-    data["risk_score"] = sev.risk_score(assessment.findings)
-    data["risk_level"] = _risk_level(data["risk_score"])
+    data["risk_score"], data["risk_level"] = _rating(assessment.findings)
     data["summary"] = _summary_dict(assessment)
     data["generated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     return json.dumps(data, indent=2, ensure_ascii=False)
@@ -458,7 +535,7 @@ def render_navigator(assessment: Assessment) -> str:
 
 
 def render_markdown(assessment: Assessment) -> str:
-    risk = sev.risk_score(assessment.findings)
+    risk, level = _rating(assessment.findings)
     counts = _severity_counts(assessment.findings)
     lines = [
         "# Security Assessment — %s" % assessment.target,
@@ -480,7 +557,7 @@ def render_markdown(assessment: Assessment) -> str:
     lines += [
         "- **Mode:** %s" % assessment.scan_mode,
         "- **Date:** %s" % datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "- **Risk score:** %d/100 (%s)" % (risk, _risk_level(risk).upper()),
+        "- **Risk score:** %s" % _rating_text(risk, level),
         "",
         "## Summary",
         "",
@@ -502,11 +579,11 @@ def render_markdown(assessment: Assessment) -> str:
             lines.append("- **[%s]** %s (`%s`, %s)%s%s"
                          % (f.severity.label.upper(), f.title, loc or "n/a", f.source or "?", cves, techs))
     else:
-        lines.append("_No findings parsed._")
+        lines.append("_No findings recorded._")
     lines += ["", "## Attack Surface", ""]
     for host in assessment.hosts:
         for svc in host.services:
-            flag = " *(critical port)*" if svc.is_critical else ""
+            flag = " *(sensitive port)*" if svc.is_critical else ""
             lines.append("- `%s` %s/%s %s %s%s"
                          % (host.ip or assessment.target, svc.port, svc.proto,
                             svc.name or "", svc.version or "", flag))
@@ -515,7 +592,7 @@ def render_markdown(assessment: Assessment) -> str:
 
 def render_summary(assessment: Assessment) -> str:
     """Plain-text summary, from the same findings as every other report."""
-    risk = sev.risk_score(assessment.findings)
+    risk, level = _rating(assessment.findings)
     counts = _summary_dict(assessment)
     lines = ["SECURITY ASSESSMENT SUMMARY", "=" * 60]
     for label, value in (("Engagement", assessment.engagement), ("Authorized by", assessment.authorized_by),
@@ -524,7 +601,7 @@ def render_summary(assessment: Assessment) -> str:
                          ("Date", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))):
         if value:
             lines.append("%-14s %s" % (label + ":", value))
-    lines += ["", "Risk score:    %d/100 (%s)" % (risk, _risk_level(risk).upper()),
+    lines += ["", "Risk score:    %s" % _rating_text(risk, level),
               "Findings:      " + ", ".join("%d %s" % (counts[k], k) for k in
                                             ("critical", "high", "medium", "low", "info")),
               "Open ports:    %d" % counts["ports"], "Subdomains:    %d" % counts["subdomains"]]
@@ -550,13 +627,12 @@ def _gaps_banner(assessment: Assessment) -> str:
     if not assessment.gaps:
         return ""
     items = "".join("<li>%s: %s</li>" % (_esc(g["name"]), _esc(g["status"])) for g in assessment.gaps)
-    return ('<div class="wrap"><div class="gaps" role="alert"><b>Incomplete coverage.</b> These steps gave '
+    return ('<div class="wrap"><div class="gaps" role="note"><b>Incomplete coverage.</b> These steps gave '
             'no usable result: the absence of findings there proves nothing.<ul>%s</ul></div></div>\n' % items)
 
 
 def render_html(assessment: Assessment) -> str:
-    risk = sev.risk_score(assessment.findings)
-    level = _risk_level(risk)
+    risk, level = _rating(assessment.findings)
     counts = _severity_counts(assessment.findings)
     total_findings = len(assessment.findings)
     total_ports = sum(len(h.services) for h in assessment.hosts)
@@ -578,6 +654,9 @@ def render_html(assessment: Assessment) -> str:
     if assessment.engagement:
         dossier.append('<div><span class="k">Engagement</span><span class="v">%s</span></div>'
                        % _esc(assessment.engagement))
+    if assessment.authorized_by:
+        dossier.append('<div><span class="k">Authorized by</span><span class="v">%s</span></div>'
+                       % _esc(assessment.authorized_by))
     if assessment.url:
         dossier.append('<div><span class="k">URL</span><span class="v">%s</span></div>' % _esc(assessment.url))
     if assessment.domain:
@@ -590,6 +669,8 @@ def render_html(assessment: Assessment) -> str:
     # filter; the others jump to their section. app.js wires the behaviour;
     # with JS off they are inert but still readable.
     def _stat(count: int, label: str, attr: str) -> str:
+        if attr.startswith("data-sev"):
+            attr += ' aria-pressed="false"' if count else " disabled"
         return '<button type="button" class="stat" %s><b>%d</b> %s</button>' % (attr, count, label)
 
     _sep = '<span class="sep">·</span>'
@@ -609,6 +690,7 @@ def render_html(assessment: Assessment) -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         '<meta name="color-scheme" content="light dark">\n'
         "<title>Security Assessment — %(target)s</title>\n"
+        '<script>document.documentElement.classList.add("js")</script>\n'
         "<style>%(styles)s</style>\n</head>\n<body>\n"
         '<div class="roe">Authorized assessment · Handle per rules of engagement</div>\n'
         '<header class="masthead wrap">\n'
@@ -621,15 +703,15 @@ def render_html(assessment: Assessment) -> str:
         "%(gaps)s%(attack)s\n"
         '<main class="layout wrap">\n%(spine)s\n<div class="content">\n'
         '<section id="findings"><div class="section-head"><h2><span class="idx">01</span>Findings</h2>'
-        '<span class="meta" id="findings-count" data-total="%(nfind)d">%(nfind)d total</span></div>%(findings)s</section>\n'
-        '<section id="attack"><div class="section-head"><h2><span class="idx">02</span>ATT&amp;CK Coverage</h2>'
-        '<button class="btn" id="export-navigator">Export ATT&amp;CK Layer</button></div>%(matrix)s</section>\n'
-        '<section id="surface"><div class="section-head"><h2><span class="idx">03</span>Attack Surface</h2>'
+        '<span class="meta" id="findings-count" role="status" data-total="%(nfind)d">%(nfind)d total</span></div>%(findings)s</section>\n'
+        '<section id="recommendations"><div class="section-head"><h2><span class="idx">02</span>Recommendations</h2></div>%(recs)s</section>\n'
+        '<section id="attack"><div class="section-head"><h2><span class="idx">03</span>ATT&amp;CK Coverage</h2>'
+        '%(navbtn)s</div>%(matrix)s</section>\n'
+        '<section id="surface"><div class="section-head"><h2><span class="idx">04</span>Attack Surface</h2>'
         '<span class="meta">%(nports)d services</span></div>%(surface)s</section>\n'
-        '<section id="osint"><div class="section-head"><h2><span class="idx">04</span>OSINT &amp; Assets</h2></div>%(osint)s</section>\n'
-        '<section id="guidance"><div class="section-head"><h2><span class="idx">05</span>Guidance</h2>'
-        '<span class="meta">indication only · authorized ROE</span></div>%(guidance)s</section>\n'
-        '<section id="recommendations"><div class="section-head"><h2><span class="idx">06</span>Recommendations</h2></div>%(recs)s</section>\n'
+        '<section id="osint"><div class="section-head"><h2><span class="idx">05</span>OSINT &amp; Assets</h2></div>%(osint)s</section>\n'
+        '<section id="guidance"><div class="section-head"><h2><span class="idx">06</span>Guidance</h2>'
+        '<span class="meta">remediation notes, not exploitation</span></div>%(guidance)s</section>\n'
         "</div>\n</main>\n"
         '<footer class="foot wrap"><span>Security Scanner v%(version)s · Field Report</span>'
         "<span>Generated %(gen)s · Authorized testing only</span></footer>\n"
@@ -641,12 +723,14 @@ def render_html(assessment: Assessment) -> str:
             "target": _esc(assessment.target),
             "styles": styles,
             "dossier": "".join(dossier),
-            "gauge": _gauge(risk, level),
+            "navbtn": ('<button type="button" class="btn" id="export-navigator">Export ATT&amp;CK Layer</button>'
+                       if tactics_touched else ""),
+            "gauge": _gauge(risk, level, bool(assessment.gaps)),
             "statusline": statusline,
             "gaps": _gaps_banner(assessment),
             "attack": _attack_strip(assessment.findings),
             "spine": _spine(counts, total_findings),
-            "findings": _findings_table(assessment.findings),
+            "findings": _findings_table(assessment),
             "matrix": _mitre_matrix(assessment.findings),
             "surface": _surface(assessment),
             "osint": _osint(assessment),

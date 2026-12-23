@@ -117,7 +117,12 @@ def build_assessment(
     findings += nmap.parse_vulns(_read(outdir, "network", "smb_enum.txt"))
     findings += nmap.parse_vulns(_read(outdir, "web", "ssl_analysis.txt"))
     findings += nuclei.parse(_read(outdir, "web", "nuclei.txt"))
-    findings += nikto.parse(_read(outdir, "web", "nikto.txt"))
+    web = nikto.parse(_read(outdir, "web", "nikto.txt"))
+    # Nikto lines carry no location: it only ever scans the assessment URL.
+    host, port = nuclei.host_port(url) if url else (None, None)
+    for finding in web:
+        finding.host, finding.port = host, port
+    findings += web
 
     findings = severity.dedupe(findings)
     mitre.tag_findings(findings)
